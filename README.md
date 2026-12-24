@@ -24,9 +24,9 @@
 
 ## 使い方
 
-このフォルダーで実行します。
-
 ```powershell
+git clone https://github.com/toaruR/gaze-cursor.git
+cd gaze-cursor
 uv sync
 uv run gaze-cursor run
 ```
