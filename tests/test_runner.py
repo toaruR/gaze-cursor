@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from gaze_cursor.features import Gaze
+from gaze_cursor.glide import Glider
 from gaze_cursor.runner import run
 
 
@@ -17,7 +18,7 @@ class Model:
 
 class Win:
     def __init__(self):
-        self.pos, self.clicks, self.keys = (500, 500), 0, {}
+        self.pos, self.keys = (500, 500), {}
 
     def Hotkey(self, letter):
         class Key:
@@ -30,9 +31,6 @@ class Win:
 
     def move(self, x, y):
         self.pos = round(x), round(y)
-
-    def click(self):
-        self.clicks += 1
 
 
 class Tracker:
@@ -63,21 +61,14 @@ def play(steps, mode="gaze", **options):
     return win, tracker
 
 
-def test_cursor_reaches_gaze_without_clicking():
+def test_cursor_reaches_gaze():
     win, _ = play([look(100, 100)] * 60)
     assert np.hypot(win.pos[0] - 100, win.pos[1] - 100) <= 12
-    assert win.clicks == 0
 
 
 def test_blink_and_missing_face_do_not_move():
     win, _ = play([look(100, 100, 0.05)] * 30 + [None] * 30)
     assert win.pos == (500, 500)
-
-
-@pytest.mark.parametrize("mode", ["gaze", "head"])
-def test_dwell_clicks_once(mode):
-    win, _ = play([look(100, 100)] * 90, mode, dwell=1.0)
-    assert win.clicks == 1
 
 
 def test_pause_hotkey_stops_and_resumes():
@@ -139,3 +130,92 @@ def test_failed_alignment_keeps_the_previous_offset():
 @pytest.mark.parametrize("steps", [[], [None]])
 def test_quit_hotkey_ends_loop(steps):
     play(steps)
+
+
+@pytest.mark.parametrize("mode", ["gaze", "head"])
+def test_jump_ignores_near_points_and_moves_to_far_ones(mode):
+    near, _ = play([look(600, 500)] * 60, mode, jump=0.15)
+    assert near.pos == (500, 500)
+    far, _ = play([look(800, 500)] * 60, mode, jump=0.15)
+    assert np.hypot(far.pos[0] - 800, far.pos[1] - 500) <= 12
+
+
+def test_jump_follows_a_moving_head_to_its_final_point_then_holds():
+    sweep = [look(500 + 400 * i / 30, 500) for i in range(31)]
+    win, tracker = play(sweep + [look(900, 500)] * 60 + [look(800, 500)] * 60, "head", jump=0.15)
+    assert abs(tracker.trace[90][0] - 900) <= 30
+    assert win.pos == tracker.trace[90]
+
+
+def test_jump_keeps_a_small_manual_correction():
+    def steps(win):
+        def nudge():
+            win.pos = (850, 550)
+            return look(800, 500)
+        return [look(800, 500)] * 60 + [nudge] + [look(800, 500)] * 90
+
+    win, _ = play(steps, "head", jump=0.15)
+    assert win.pos == (850, 550)
+
+
+class Marker:
+    def __init__(self):
+        self.at = None
+
+    def show(self, x, y):
+        self.at = x, y
+
+    def hide(self):
+        self.at = None
+
+
+def test_marker_shows_the_point_while_the_cursor_is_held_or_moved_by_hand():
+    def steps(win):
+        def grab():
+            win.pos = (520, 500)
+            return look(600, 500)
+        return [look(600, 500)] * 30 + [grab] * 5
+
+    marker = Marker()
+    win, _ = play(steps, "head", jump=0.15, marker=marker)
+    assert win.pos == (520, 500) and marker.at == pytest.approx((600, 500))
+
+
+def test_marker_hides_when_paused_or_the_face_is_lost():
+    def pause(win):
+        def press():
+            win.keys["G"] = True
+            return look(600, 500)
+        return [look(600, 500)] * 5 + [press, look(600, 500)]
+
+    for steps in (pause, [look(600, 500)] * 5 + [lambda: None] * 30):
+        marker = Marker()
+        play(steps, "head", marker=marker)
+        assert marker.at is None
+
+
+def test_glide_moves_gradually_to_the_point_without_overshoot():
+    win, tracker = play([look(900, 500)] * 60, "head", jump=0.15, glide=0.35)
+    xs = np.array([p[0] for p in tracker.trace])
+    assert np.all(np.diff(xs) >= 0) and np.diff(xs).max() < 150
+    assert len(set(xs)) > 6 and abs(xs[15] - 900) <= 5 and win.pos == (900, 500)
+
+
+def test_hand_movement_cancels_a_glide():
+    def steps(win):
+        def grab():
+            win.pos = (300, 300)
+            return look(900, 500)
+        return [look(900, 500)] * 4 + [grab] + [look(900, 500)] * 20
+
+    win, _ = play(steps, "head", jump=0.15, glide=0.35)
+    assert win.pos == (300, 300)
+
+
+def test_slow_hand_movement_is_noticed_between_quick_steps():
+    win = Win()
+    glider = Glider(win, 0.35, lambda: 0.0)
+    for _ in range(5):
+        win.move(win.pos[0] + 1, win.pos[1])
+        glider.step()
+    assert glider.touched() and not glider.touched()

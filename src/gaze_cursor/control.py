@@ -1,4 +1,4 @@
-"""カーソルの平滑化と注視クリックの判定。OS には触らない。"""
+"""推定位置の平滑化と静止の判定。OS には触らない。"""
 
 import math
 from collections import deque
@@ -65,8 +65,8 @@ class OneEuroFilter:
         return self._value
 
 
-class DwellClicker:
-    """同じ場所を seconds 秒見続けたら 1 回だけ True を返す。離れるまで再発火しない。"""
+class StillDetector:
+    """同じ場所に seconds 秒とどまったら True を返す。"""
 
     def __init__(self, seconds: float, radius: float):
         self.seconds, self.radius = seconds, radius
@@ -75,13 +75,8 @@ class DwellClicker:
     def reset(self) -> None:
         self._anchor = None
         self._since = 0.0
-        self._fired = False
 
     def update(self, point: tuple[float, float], now: float) -> bool:
         if self._anchor is None or math.dist(point, self._anchor) > self.radius:
-            self._anchor, self._since, self._fired = point, now, False
-            return False
-        if self._fired or now - self._since < self.seconds:
-            return False
-        self._fired = True
-        return True
+            self._anchor, self._since = point, now
+        return now - self._since >= self.seconds

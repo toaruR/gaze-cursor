@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from gaze_cursor.calibrate import CHECK, TRAIN, advice, clean
-from gaze_cursor.control import DwellClicker, FixationFilter, OneEuroFilter
+from gaze_cursor.control import FixationFilter, OneEuroFilter, StillDetector
 from gaze_cursor.features import NUM_FEATURES, Gaze, extract
 from gaze_cursor.model import GazeModel
 
@@ -133,9 +133,8 @@ def test_advice_flags_small_and_turned_faces():
     assert "良好" in advice(gaze(0.2, 0.1)) and "見つかりません" in advice(None)
 
 
-def test_dwell_clicks_once_until_gaze_leaves():
-    d = DwellClicker(1.0, 50)
-    fired = [d.update((100 + i % 3, 100), i / 10) for i in range(40)]
-    assert sum(fired) == 1 and fired.index(True) == 10
-    assert not d.update((400, 400), 4.0)
-    assert d.update((400, 400), 5.0)
+def test_still_detector_waits_for_the_point_to_settle():
+    d = StillDetector(0.3, 50)
+    assert not any(d.update((100 * i, 0), i / 10) for i in range(10))
+    assert not d.update((900, 0), 1.1)
+    assert d.update((910, 0), 1.3)

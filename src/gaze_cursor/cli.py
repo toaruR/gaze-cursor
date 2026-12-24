@@ -1,8 +1,9 @@
 import argparse
 import sys
+from dataclasses import fields, replace
 from pathlib import Path
 
-from . import win
+from . import settings, win
 from .model import GazeModel
 
 PROFILES = {
@@ -11,11 +12,16 @@ PROFILES = {
 }
 
 
-def _positive(text: str) -> float:
-    value = float(text)
-    if value <= 0:
-        raise argparse.ArgumentTypeError("0 より大きい値を指定してください")
-    return value
+def _within(name: str):
+    low, high = settings.LIMITS[name]
+
+    def convert(text: str) -> float:
+        value = float(text)
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"{low} から {high} の値を指定してください")
+        return value
+
+    return convert
 
 
 def parser() -> argparse.ArgumentParser:
@@ -29,7 +35,12 @@ def parser() -> argparse.ArgumentParser:
     for command in (cal, go):
         command.add_argument("--mode", choices=list(PROFILES), default="head",
                              help="head: 頭の向き(既定) / gaze: 視線だけ")
-    go.add_argument("--dwell", type=_positive, metavar="秒", help="見つめ続けたら左クリック(既定は無効)")
+    # 次の 3 つは設定ファイルにもある。指定しなければ設定ファイルの値を使う
+    go.add_argument("--marker", action=argparse.BooleanOptionalAction, help="推定位置に青い輪を表示する")
+    go.add_argument("--jump", type=_within("jump"), metavar="%",
+                    help="カーソルから画面高さの何%%離れたら動かすか(0 で常に追従)")
+    go.add_argument("--glide", type=_within("glide"), metavar="秒",
+                    help="カーソル移動のアニメーションの長さ(0 で瞬間移動)")
     go.add_argument("--no-align", action="store_true", help="起動時とホットキーの位置合わせを使わない")
     go.add_argument("--preview", action="store_true", help="カメラ映像を表示する")
     return root
@@ -59,9 +70,12 @@ def _calibrate(args) -> None:
 
 def _run(args) -> None:
     from .calibrate import align_offset
+    from .marker import Marker
     from .runner import run
     from .tracker import Tracker
 
+    given = {f.name: getattr(args, f.name) for f in fields(settings.Settings)}
+    config = replace(settings.load(), **{k: v for k, v in given.items() if v is not None})
     if not args.profile.exists():
         raise RuntimeError(f"先に `gaze-cursor calibrate --mode {args.mode}` を実行してください。")
     model = GazeModel.load(args.profile)
@@ -74,8 +88,14 @@ def _run(args) -> None:
             print("中央の青い点に顔を向けてください(約 2 秒)。" if model.mode == "head"
                   else "中央・上・下に青い点が出ます。順に見つめてください(約 6 秒)。", flush=True)
         print("Ctrl+Alt+C: 位置合わせ  Ctrl+Alt+G: 一時停止/再開  Ctrl+Alt+Q: 終了", flush=True)
-        run(tracker, model, dwell=args.dwell, preview=args.preview,
-            measure=None if args.no_align else align_offset)
+        print(f"設定ファイル: {settings.PATH}", flush=True)
+        marker = Marker(model.screen[1]) if config.marker else None
+        try:
+            run(tracker, model, jump=config.jump / 100, glide=config.glide, tick=1 / 120, preview=args.preview,
+                measure=None if args.no_align else align_offset, marker=marker)
+        finally:
+            if marker:
+                marker.close()
 
 
 def main() -> int:

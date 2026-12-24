@@ -6,6 +6,12 @@ from ctypes import wintypes
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+user32.GetAncestor.restype = wintypes.HWND
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
 
 VK_CONTROL, VK_MENU = 0x11, 0x12
 VK_ESCAPE, VK_SPACE = 0x1B, 0x20
@@ -29,9 +35,21 @@ def move(x: float, y: float) -> None:
     user32.SetCursorPos(round(x), round(y))
 
 
-def click() -> None:
-    user32.mouse_event(0x0002, 0, 0, 0, 0)
-    user32.mouse_event(0x0004, 0, 0, 0, 0)
+def foreground() -> int | None:
+    return user32.GetForegroundWindow()
+
+
+def focus(window: int | None) -> None:
+    if window:
+        user32.SetForegroundWindow(window)
+
+
+def make_click_through(window: int) -> None:
+    """窓をマウス操作の対象から外し、焦点もタスクバーのボタンも持たせない。"""
+    top = user32.GetAncestor(window, 2)  # GA_ROOT
+    # WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+    style = user32.GetWindowLongW(top, -20) | 0x80000 | 0x20 | 0x80 | 0x08000000
+    user32.SetWindowLongW(top, -20, style)
 
 
 def key_down(key: int) -> bool:
