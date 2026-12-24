@@ -57,13 +57,18 @@ class GazeModel:
         weights = _solve(design, goals, min(ALPHAS, key=error))
         return cls(mean, scale, weights, tuple(screen), camera, float(np.median(openness)) * 0.55)
 
-    def predict(self, features: np.ndarray) -> tuple[float, float]:
+    def locate(self, features: np.ndarray) -> tuple[float, float]:
+        """画面の外も含む推定位置。"""
         z = ((np.asarray(features, float) - self.mean) / self.scale)[None]
         x, y = (_expand(z) @ self.weights)[0]
         width, height = self.screen
-        return (
-            float(np.clip(x * width, 0, width - 1)),
-            float(np.clip(y * height, 0, height - 1)),
+        return float(x * width), float(y * height)
+
+    def predict(self, features: np.ndarray, offset=(0.0, 0.0)) -> tuple[float, float]:
+        """ずれを足してから画面内に収める。"""
+        return tuple(
+            min(max(value + shift, 0.0), size - 1.0)
+            for value, shift, size in zip(self.locate(features), offset, self.screen)
         )
 
     def save(self, path: Path) -> None:

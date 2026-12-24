@@ -24,6 +24,7 @@ def parser() -> argparse.ArgumentParser:
     cal.add_argument("--camera", type=int, default=0)
     go = commands.add_parser("run", help="視線でカーソルを動かす")
     go.add_argument("--dwell", type=_positive, metavar="秒", help="見つめ続けたら左クリック(既定は無効)")
+    go.add_argument("--no-align", action="store_true", help="起動時とホットキーの位置合わせを使わない")
     go.add_argument("--preview", action="store_true", help="カメラ映像を表示する")
     return root
 
@@ -51,6 +52,7 @@ def _calibrate(args) -> None:
 
 
 def _run(args) -> None:
+    from .calibrate import align_offset
     from .runner import run
     from .tracker import Tracker
 
@@ -60,8 +62,11 @@ def _run(args) -> None:
     if model.screen != win.screen_size():
         raise RuntimeError("校正時と画面サイズが違います。`gaze-cursor calibrate` をやり直してください。")
     with Tracker(model.camera) as tracker:
-        print("Ctrl+Alt+G: 一時停止/再開  Ctrl+Alt+Q: 終了", flush=True)
-        run(tracker, model, dwell=args.dwell, preview=args.preview)
+        if not args.no_align:
+            print("中央・上・下に青い点が出ます。順に見つめてください(約 6 秒)。", flush=True)
+        print("Ctrl+Alt+C: 位置合わせ  Ctrl+Alt+G: 一時停止/再開  Ctrl+Alt+Q: 終了", flush=True)
+        run(tracker, model, dwell=args.dwell, preview=args.preview,
+            measure=None if args.no_align else align_offset)
 
 
 def main() -> int:

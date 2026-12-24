@@ -13,6 +13,7 @@ GRID = [(x, y) for y in (0.05, 0.5, 0.95) for x in (0.05, 0.5, 0.95)]
 INNER = [(0.27, 0.27), (0.73, 0.27), (0.27, 0.73), (0.73, 0.73)]
 TRAIN = GRID + INNER
 CHECK = [(0.4, 0.2), (0.8, 0.45), (0.2, 0.6), (0.6, 0.8)]  # 学習に使わず誤差だけ測る
+ALIGN = [(0.5, 0.5), (0.5, 0.12), (0.5, 0.88)]
 SETTLE, CAPTURE, TIMEOUT = 0.9, 1.1, 8.0
 MIN_SAMPLES = 8
 
@@ -93,6 +94,26 @@ def _collect(screen: Screen, tracker, spot: tuple[float, float]) -> tuple[tuple[
                 return target, kept
         if now - shown > TIMEOUT:
             raise CalibrationError("顔を検出できません。明るさとカメラの向きを確認してください。")
+
+
+def align_offset(tracker, model: GazeModel) -> tuple[float, float]:
+    """中央・上・下の点を見てもらい、推定位置に足すべき縦のずれ(px)を返す。
+
+    横は直さない。中央付近だけ横に大きく外れる癖が出ることがあり、それを全体に足すと
+    かえって悪化する(実測で平均誤差 339px → 910px)。
+    """
+    screen = Screen(model.screen)
+    gaps = []
+    try:
+        for spot in ALIGN:
+            target, gazes = _collect(screen, tracker, spot)
+            gaps.append(target[1] - np.median([model.locate(g.features)[1] for g in gazes]))
+    finally:
+        screen.root.destroy()
+    shift = float(np.mean(gaps))
+    if abs(shift) > model.screen[1] * 0.4:
+        raise CalibrationError("ずれが大きすぎます。点を見てやり直すか、`gaze-cursor calibrate` で校正し直してください。")
+    return 0.0, shift
 
 
 def calibrate(tracker, size: tuple[int, int], camera: int) -> tuple[GazeModel, float]:

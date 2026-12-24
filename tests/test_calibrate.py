@@ -30,7 +30,16 @@ def test_whole_calibration_on_a_real_window(monkeypatch):
     model, error = cal.calibrate(tracker, (400, 300), 0)
     assert model.screen == (400, 300) and error < 30
 
+    # 校正後に姿勢が変わり、推定が一定量ずれた状況。横のずれは直さない
     keys.clear()
+    shifted = cal.GazeModel(**vars(model))
+    shifted.weights = model.weights + np.vstack([[0.1, -0.2], np.zeros((15, 2))])
+    x, y = cal.align_offset(tracker, shifted)
+    assert x == 0 and y == pytest.approx(60, abs=15)
+    shifted.weights = model.weights + np.vstack([[0.0, 0.9], np.zeros((15, 2))])
+    with pytest.raises(cal.CalibrationError):
+        cal.align_offset(tracker, shifted)
+
     keys.add(cal.win.VK_ESCAPE)
     with pytest.raises(cal.CalibrationError):
         cal.calibrate(tracker, (400, 300), 0)

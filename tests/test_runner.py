@@ -8,8 +8,8 @@ from gaze_cursor.runner import run
 class Model:
     screen, blink_threshold = (1000, 1000), 0.2
 
-    def predict(self, features):
-        return tuple(features)
+    def predict(self, features, offset=(0, 0)):
+        return features[0] + offset[0], features[1] + offset[1]
 
 
 class Win:
@@ -98,6 +98,38 @@ def test_physical_mouse_wins_for_a_second():
     win, tracker = play(steps)
     assert tracker.trace[31 + 25] == (900, 900)
     assert win.pos[0] < 200
+
+
+def test_alignment_at_start_and_by_hotkey_shifts_the_cursor():
+    def steps(win):
+        def press():
+            win.keys["C"] = True
+            return look(100, 100)
+        return [look(100, 100)] * 30 + [press] + [look(100, 100)] * 30
+
+    offsets = iter([(300, 0), (0, 600)])
+    win, tracker = play(steps, measure=lambda *_: next(offsets))
+    assert np.hypot(tracker.trace[30][0] - 400, tracker.trace[30][1] - 100) <= 12
+    assert np.hypot(win.pos[0] - 100, win.pos[1] - 700) <= 12
+
+
+def test_failed_alignment_keeps_the_previous_offset():
+    def steps(win):
+        def press():
+            win.keys["C"] = True
+            return look(100, 100)
+        return [look(100, 100)] * 5 + [press] + [look(100, 100)] * 30
+
+    calls = []
+
+    def measure(*_):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("顔なし")
+        return 300, 0
+
+    win, _ = play(steps, measure=measure)
+    assert len(calls) == 2 and np.hypot(win.pos[0] - 400, win.pos[1] - 100) <= 12
 
 
 @pytest.mark.parametrize("steps", [[], [None]])

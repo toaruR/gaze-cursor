@@ -9,13 +9,15 @@ from .control import DwellClicker, FixationFilter
 LOST_RESET = 0.5  # 顔を見失ってからこの秒数で平滑化をやり直す
 
 
-def run(tracker, model, *, dwell=None, hold=1.0, preview=False,
+def run(tracker, model, *, dwell=None, hold=1.0, preview=False, measure=None,
         win=real_win, clock=time.monotonic) -> None:
-    toggle, leave = win.Hotkey("G"), win.Hotkey("Q")
+    """measure は「見た目と推定のずれ」を測る関数。失敗時は RuntimeError を投げる。"""
+    toggle, leave, realign = win.Hotkey("G"), win.Hotkey("Q"), win.Hotkey("C")
     height = model.screen[1]
     smooth = FixationFilter(jump=height * 0.22)
     clicker = DwellClicker(dwell, radius=height * 0.06) if dwell else None
     active = True
+    offset = (0.0, 0.0)
     placed = win.cursor()  # 最後に自分が置いた位置。違っていれば手で動かされた
     manual_until = 0.0
     last_seen = clock()
@@ -24,6 +26,19 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False,
         smooth.reset()
         if clicker:
             clicker.reset()
+
+    def align(offset):
+        try:
+            offset = measure(tracker, model)
+            print(f"位置合わせ完了(縦の補正 {offset[1]:+.0f}px)", flush=True)
+        except RuntimeError as error:
+            print(f"位置合わせは反映していません: {error}", flush=True)
+        restart()
+        return offset
+
+    if measure:
+        offset = align(offset)
+        placed, last_seen = win.cursor(), clock()
 
     while True:
         gaze = tracker.read()
@@ -35,6 +50,11 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False,
             restart()
             placed = win.cursor()
             print("再開" if active else "一時停止", flush=True)
+
+        if realign.pressed() and measure:
+            offset = align(offset)
+            placed, last_seen = win.cursor(), clock()
+            continue
 
         at = win.cursor()
         if at and placed and math.dist(at, placed) > 3:
@@ -52,7 +72,7 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False,
             last_seen = now
             blinking = gaze.openness < model.blink_threshold
             if active and at and now >= manual_until and not blinking:
-                x, y = smooth(model.predict(gaze.features))
+                x, y = smooth(model.predict(gaze.features, offset))
                 if math.dist((x, y), at) > height * 0.01:
                     win.move(x, y)
                     placed = win.cursor() or placed
