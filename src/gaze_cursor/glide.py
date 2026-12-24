@@ -3,6 +3,7 @@
 import math
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 
 TOLERANCE = 3  # px。置いた位置からこれより離れていたら、手で動かされたとみなす
@@ -25,6 +26,7 @@ class Glider:
         """移動をやめ、今のカーソル位置を基準にし直す。"""
         with self._lock:
             self._placed = self._win.cursor()
+            self._recent = deque(maxlen=9)  # 最近の 3 回の移動で、置く前・置こうとした・置いた位置
             self._target = None
             self._touched = False
 
@@ -55,16 +57,22 @@ class Glider:
             if self._placed is None:
                 self._placed = at
             # 小さなずれでは基準を更新しない。更新すると、ゆっくりした手の動きを見落とす
-            if math.dist(at, self._placed) > TOLERANCE:
+            # 置いた直後に、物理入力がないのにちょうど少し前の位置へ戻ることがある(原因は不明、実測で約 15%)。
+            # 手の操作ではないので置き直す
+            reverted = at in self._recent and at != self._placed
+            if not reverted and math.dist(at, self._placed) > TOLERANCE:
+                self._recent.clear()
                 self._placed, self._target, self._touched = at, None, True
                 return
-            if self._target is None:
+            if self._target is not None:
+                now = self._clock()
+                self._advance(now - self._time)
+                self._time = now
+            elif not reverted:
                 return
-            now = self._clock()
-            self._advance(now - self._time)
-            self._time = now
             self._win.move(*self._at)
             self._placed = self._win.cursor() or self._placed
+            self._recent += at, tuple(round(v) for v in self._at), self._placed
 
     def _advance(self, dt: float) -> None:
         if math.isfinite(self._pull):

@@ -29,12 +29,13 @@ def parser() -> argparse.ArgumentParser:
     root.add_argument("--profile", type=Path, help="校正結果の保存先(既定は操作方式ごとに別)")
     commands = root.add_subparsers(dest="command", required=True)
     commands.add_parser("cameras", help="使えるカメラの番号を調べる")
-    cal = commands.add_parser("calibrate", help="校正する(約 30〜40 秒)")
+    cal = commands.add_parser("calibrate", help="校正する(約 30 秒、モニターが 1 台増えるごとに約 15 秒長くなる)")
     cal.add_argument("--camera", type=int, default=0)
     go = commands.add_parser("run", help="カーソルを動かす")
     for command in (cal, go):
         command.add_argument("--mode", choices=list(PROFILES), default="head",
                              help="head: 頭の向き(既定) / gaze: 視線だけ")
+        command.add_argument("--primary-only", action="store_true", help="主モニターだけを使う(既定は全モニター)")
     # 次の 3 つは設定ファイルにもある。指定しなければ設定ファイルの値を使う
     go.add_argument("--marker", action=argparse.BooleanOptionalAction, help="推定位置に青い輪を表示する")
     go.add_argument("--jump", type=_within("jump"), metavar="%",
@@ -61,10 +62,16 @@ def _calibrate(args) -> None:
     from .calibrate import calibrate
     from .tracker import Tracker
 
-    with Tracker(args.camera) as tracker:
-        model, error = calibrate(tracker, win.screen_size(), args.camera, args.mode)
+    monitors = win.monitors()[:1] if args.primary_only else win.monitors()
+    try:
+        with Tracker(args.camera) as tracker:
+            model, error = calibrate(tracker, monitors, args.camera, args.mode)
+    except RuntimeError as error:
+        if args.profile.exists():
+            raise RuntimeError(f"{error}\n校正は保存していません。`run` は前回の校正結果で動きます。") from error
+        raise
     model.save(args.profile)
-    print(f"校正完了。平均誤差 {error:.0f}px(画面高さの {error / model.screen[1]:.0%})")
+    print(f"校正完了(モニター {len(monitors)} 台中 {len(model.monitors)} 台)。平均誤差 {error:.0f}px(画面高さの {error / model.height:.0%})")
     print(f"保存先: {args.profile}")
 
 
@@ -81,15 +88,28 @@ def _run(args) -> None:
     model = GazeModel.load(args.profile)
     if model.mode != args.mode:
         raise RuntimeError(f"この校正結果は {model.mode} 用です。`--mode {model.mode}` を付けてください。")
-    if model.screen != win.screen_size():
-        raise RuntimeError("校正時と画面サイズが違います。`gaze-cursor calibrate` をやり直してください。")
+    monitors = win.monitors()
+    if not set(model.monitors) <= set(monitors):
+        raise RuntimeError("校正時とモニターの解像度か配置が違います。`gaze-cursor calibrate` をやり直してください。")
+    if len(model.monitors) < len(monitors):
+        # 頭モードは 1 次式なので、校正していないモニターへも延長できる。視線モードの 2 次式は外側で大きく外れる
+        if model.mode == "head" and not args.primary_only:
+            print("校正していないモニターへは、校正した範囲を延長して動かします。"
+                  "ずれが気になるときは `gaze-cursor calibrate` で校正し直してください。", flush=True)
+        elif model.mode == "gaze":
+            print(f"モニター {len(monitors)} 台のうち、校正済みの {len(model.monitors)} 台だけで動きます。"
+                  "全部で使うには `gaze-cursor calibrate --mode gaze` を実行してください。", flush=True)
+    if args.primary_only:
+        model.reach = tuple(monitors[:1])
+    elif model.mode == "head":
+        model.reach = tuple(monitors)
     with Tracker(model.camera) as tracker:
         if not args.no_align:
             print("中央の青い点に顔を向けてください(約 2 秒)。" if model.mode == "head"
                   else "中央・上・下に青い点が出ます。順に見つめてください(約 6 秒)。", flush=True)
         print("Ctrl+Alt+C: 位置合わせ  Ctrl+Alt+G: 一時停止/再開  Ctrl+Alt+Q: 終了", flush=True)
         print(f"設定ファイル: {settings.PATH}", flush=True)
-        marker = Marker(model.screen[1]) if config.marker else None
+        marker = Marker(model.height) if config.marker else None
         try:
             run(tracker, model, jump=config.jump / 100, glide=config.glide, tick=1 / 120, preview=args.preview,
                 measure=None if args.no_align else align_offset, marker=marker)

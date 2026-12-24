@@ -1,6 +1,7 @@
 """視線または頭の特徴量 → 画面座標の回帰モデル。"""
 
 import json
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,17 @@ SCALE_FLOOR = np.array([0.02] * 4 + [0.03] * 2 + [0.08] * 3 + [0.05] * 3)
 HEAD_FLOOR = 0.005
 HEAD_ALPHA = 0.05  # 実測した頭の動きで選んだ値
 ALPHAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+
+
+def bounds(monitors) -> tuple[int, int, int, int]:
+    """全モニターを囲む (左, 上, 右, 下)。"""
+    left, top, right, bottom = zip(*monitors)
+    return min(left), min(top), max(right), max(bottom)
+
+
+def _frame(monitors) -> tuple[np.ndarray, np.ndarray]:
+    left, top, right, bottom = bounds(monitors)
+    return np.array([left, top], float), np.array([right - left, bottom - top], float)
 
 
 def _expand(z: np.ndarray) -> np.ndarray:
@@ -34,17 +46,18 @@ class GazeModel:
     mean: np.ndarray
     scale: np.ndarray
     weights: np.ndarray
-    screen: tuple[int, int]
+    monitors: tuple[tuple[int, int, int, int], ...]  # 校正したモニターの (左, 上, 右, 下)。先頭は主モニター
     camera: int
     blink_threshold: float
     mode: str = "gaze"
+    reach: tuple[tuple[int, int, int, int], ...] = ()  # 動ける範囲。空なら校正したモニターだけ。保存しない
 
     @classmethod
-    def fit(cls, samples, targets, groups, openness, screen, camera) -> "GazeModel":
+    def fit(cls, samples, targets, groups, openness, monitors, camera) -> "GazeModel":
         """groups は校正点の番号。正則化の強さは校正点を 1 つずつ抜いて選ぶ。"""
         samples = np.asarray(samples, float)
-        size = np.asarray(screen, float)
-        goals = np.asarray(targets, float) / size
+        origin, size = _frame(monitors)
+        goals = (np.asarray(targets, float) - origin) / size
         groups = np.asarray(groups)
         mean = np.median(samples, axis=0)
         scale = np.maximum(samples.std(axis=0), SCALE_FLOOR)
@@ -60,18 +73,24 @@ class GazeModel:
             return total
 
         weights = _solve(design, goals, min(ALPHAS, key=error))
-        return cls(mean, scale, weights, tuple(screen), camera, float(np.median(openness)) * 0.55)
+        return cls(mean, scale, weights, tuple(monitors), camera, float(np.median(openness)) * 0.55)
 
     @classmethod
-    def fit_head(cls, samples, targets, screen, camera) -> "GazeModel":
+    def fit_head(cls, samples, targets, monitors, camera) -> "GazeModel":
         """頭の向きと位置だけの 1 次式。目は揺れが大きく、足すと悪化したので使わない。"""
         samples = np.asarray(samples, float)[:, HEAD]
-        goals = np.asarray(targets, float) / np.asarray(screen, float)
+        origin, size = _frame(monitors)
+        goals = (np.asarray(targets, float) - origin) / size
         mean = np.median(samples, axis=0)
         scale = np.maximum(samples.std(axis=0), HEAD_FLOOR)
         z = (samples - mean) / scale
         weights = _solve(np.column_stack([np.ones(len(z)), z]), goals, HEAD_ALPHA)
-        return cls(mean, scale, weights, tuple(screen), camera, 0.0, "head")
+        return cls(mean, scale, weights, tuple(monitors), camera, 0.0, "head")
+
+    @property
+    def height(self) -> int:
+        """主モニターの高さ。距離や揺れの大小はこれを基準にする。"""
+        return self.monitors[0][3] - self.monitors[0][1]
 
     def locate(self, features: np.ndarray) -> tuple[float, float]:
         """画面の外も含む推定位置。"""
@@ -82,19 +101,21 @@ class GazeModel:
         else:
             z = ((features - self.mean) / self.scale)[None]
             x, y = (_expand(z) @ self.weights)[0]
-        width, height = self.screen
-        return float(x * width), float(y * height)
+        origin, size = _frame(self.monitors)
+        return float(origin[0] + x * size[0]), float(origin[1] + y * size[1])
 
     def predict(self, features: np.ndarray, offset=(0.0, 0.0)) -> tuple[float, float]:
-        """ずれを足してから画面内に収める。"""
-        return tuple(
-            min(max(value + shift, 0.0), size - 1.0)
-            for value, shift, size in zip(self.locate(features), offset, self.screen)
-        )
+        """ずれを足し、どのモニターにも入らなければ最も近いモニターの端に収める。"""
+        x, y = (value + shift for value, shift in zip(self.locate(features), offset))
+        inside = [
+            (min(max(x, left), right - 1.0), min(max(y, top), bottom - 1.0))
+            for left, top, right, bottom in self.reach or self.monitors
+        ]
+        return min(inside, key=lambda point: math.dist(point, (x, y)))
 
     def save(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        data = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in vars(self).items()}
+        data = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in vars(self).items() if k != "reach"}
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     @classmethod
@@ -102,5 +123,7 @@ class GazeModel:
         data = json.loads(path.read_text(encoding="utf-8"))
         for key in ("mean", "scale", "weights"):
             data[key] = np.array(data[key], float)
-        data["screen"] = tuple(data["screen"])
+        if "screen" in data:  # 主モニターだけに対応していた頃の校正結果
+            data["monitors"] = [(0, 0, *data.pop("screen"))]
+        data["monitors"] = tuple(tuple(rect) for rect in data["monitors"])
         return cls(**data)

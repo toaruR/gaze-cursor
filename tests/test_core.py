@@ -8,7 +8,7 @@ from gaze_cursor.control import FixationFilter, OneEuroFilter, StillDetector
 from gaze_cursor.features import NUM_FEATURES, Gaze, extract
 from gaze_cursor.model import GazeModel
 
-SCREEN = (1920, 1080)
+SCREEN = [(0, 0, 1920, 1080)]
 
 
 def face(gaze_x=0.0, gaze_y=0.0, scale=1.0, roll=0.0, shift=(0, 0)):
@@ -72,6 +72,36 @@ def test_prediction_is_clamped_and_profile_round_trips(tmp_path):
     model.save(path)
     sample = fake_gaze((0.3, 0.7), rng).features
     assert GazeModel.load(path).predict(sample) == pytest.approx(model.predict(sample))
+
+
+def test_points_outside_every_monitor_go_to_the_nearest_edge():
+    # 主モニターの上に、幅の狭いモニターを中央寄せで置いた配置
+    model = GazeModel(np.zeros(4), np.ones(4), np.zeros((5, 2)),
+                      ((0, 0, 3840, 2160), (616, -1440, 3176, 0)), 0, 0.0, "head")
+    assert model.height == 2160
+    assert model.locate(np.zeros(NUM_FEATURES)) == (0, -1440)
+    for shift, want in [((1000, 700), (1000, -740)), ((1000, 2000), (1000, 560)),
+                        ((100, 1400), (100, 0)), ((500, 200), (616, -1240)), ((9999, 9999), (3839, 2159))]:
+        assert model.predict(np.zeros(NUM_FEATURES), shift) == want
+
+
+def test_head_model_extends_to_monitors_it_was_not_calibrated_on(tmp_path):
+    model = GazeModel(np.zeros(4), np.ones(4), np.array([[0.5, 0.5], [0, 0], [0, 1], [0, 0], [0, 0]]),
+                      ((0, 0, 3840, 2160),), 0, 0.0, "head")
+    up = np.zeros(NUM_FEATURES)
+    up[7] = -0.8
+    assert model.predict(up) == (1920, 0)
+    model.reach = ((0, 0, 3840, 2160), (616, -1440, 3176, 0))
+    assert model.predict(up) == pytest.approx((1920, -648))
+    model.save(tmp_path / "p.json")
+    assert GazeModel.load(tmp_path / "p.json").reach == ()
+
+
+def test_profile_from_before_multi_monitor_support_still_loads(tmp_path):
+    path = tmp_path / "head.json"
+    path.write_text('{"mean": [0], "scale": [1], "weights": [[0, 0]], "screen": [1920, 1080],'
+                    ' "camera": 0, "blink_threshold": 0.0, "mode": "head"}')
+    assert GazeModel.load(path).monitors == ((0, 0, 1920, 1080),)
 
 
 def test_clean_drops_blinks_and_outliers():

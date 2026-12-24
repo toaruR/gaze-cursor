@@ -1,4 +1,4 @@
-"""Windows のカーソル操作とホットキー。座標は主モニターの物理ピクセル。"""
+"""Windows のカーソル操作とホットキー。座標は物理ピクセルで、主モニターの左上が原点。"""
 
 import ctypes
 from ctypes import wintypes
@@ -12,6 +12,9 @@ user32.GetForegroundWindow.restype = wintypes.HWND
 user32.SetForegroundWindow.argtypes = [wintypes.HWND]
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_long]
+_MONITOR_PROC = ctypes.WINFUNCTYPE(
+    wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p, _MONITOR_PROC, wintypes.LPARAM]
 
 VK_CONTROL, VK_MENU = 0x11, 0x12
 VK_ESCAPE, VK_SPACE = 0x1B, 0x20
@@ -22,8 +25,17 @@ def enable_dpi_awareness() -> None:
     user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
 
 
-def screen_size() -> tuple[int, int]:
-    return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+def monitors() -> list[tuple[int, int, int, int]]:
+    """全モニターの (左, 上, 右, 下)。先頭は主モニター。"""
+    found = []
+
+    def add(_monitor, _dc, rect, _data):
+        r = rect.contents
+        found.append((r.left, r.top, r.right, r.bottom))
+        return True
+
+    user32.EnumDisplayMonitors(None, None, _MONITOR_PROC(add), 0)
+    return sorted(set(found), key=lambda r: (r[:2] != (0, 0), r))
 
 
 def cursor() -> tuple[int, int] | None:

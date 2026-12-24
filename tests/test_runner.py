@@ -7,10 +7,13 @@ from gaze_cursor.runner import run
 
 
 class Model:
-    screen, blink_threshold = (1000, 1000), 0.2
+    height, blink_threshold = 1000, 0.2
 
     def __init__(self, mode="gaze"):
         self.mode = mode
+
+    def locate(self, features):
+        return tuple(features)
 
     def predict(self, features, offset=(0, 0)):
         return features[0] + offset[0], features[1] + offset[1]
@@ -219,3 +222,31 @@ def test_slow_hand_movement_is_noticed_between_quick_steps():
         win.move(win.pos[0] + 1, win.pos[1])
         glider.step()
     assert glider.touched() and not glider.touched()
+
+
+@pytest.mark.parametrize("glide", [0.0, 0.35])
+def test_cursor_put_back_without_input_is_not_taken_for_a_hand(glide):
+    class Reverting(Win):
+        moves = 0
+
+        def move(self, x, y):
+            self.before = self.pos
+            super().move(x, y)
+            self.moves += 1
+
+    win, now = Reverting(), [0.0]
+    glider = Glider(win, glide, lambda: now[0])
+    glider.go((900, 500))
+    for i in range(80):
+        now[0] += 1 / 120
+        glider.step()
+        if win.moves and i % 3 == 0 and i < 75:
+            win.pos = win.before
+    assert not glider.touched() and win.pos == (900, 500)
+
+
+def test_report_tells_how_far_the_point_went_and_where_the_face_was_lost(capsys):
+    play([look(500, 500), look(600, -300), lambda: None, look(500, 400)], "head")
+    out = capsys.readouterr().out
+    assert "縦 -300〜500px" in out
+    assert "見失う直前の縦位置 -300" in out

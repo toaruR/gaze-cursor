@@ -8,20 +8,39 @@ import numpy as np
 
 from . import win
 from .features import PITCH, YAW
-from .model import GazeModel
+from .model import GazeModel, bounds
 
 GRID = [(x, y) for y in (0.05, 0.5, 0.95) for x in (0.05, 0.5, 0.95)]
 INNER = [(0.27, 0.27), (0.73, 0.27), (0.27, 0.73), (0.73, 0.73)]
 TRAIN = GRID + INNER
 CHECK = [(0.4, 0.2), (0.8, 0.45), (0.2, 0.6), (0.6, 0.8)]  # 学習に使わず誤差だけ測る
+# 2 台目以降のモニターの点。長くなりすぎないよう減らす
+EXTRA_TRAIN = [(0.05, 0.05), (0.95, 0.05), (0.5, 0.5), (0.05, 0.95), (0.95, 0.95)]
+EXTRA_CHECK = [(0.3, 0.3), (0.7, 0.7)]
 ALIGN = [(0.5, 0.5), (0.5, 0.12), (0.5, 0.88)]
 SETTLE, CAPTURE, TIMEOUT = 0.9, 1.1, 8.0
 HEAD_SETTLE = 1.4  # 頭は目より動くのが遅いので、その分長く待つ倍率
 MIN_SAMPLES = 8
+LOST = 0.5  # 顔がこの秒数見えなければ画面で知らせる。見え直した後も、この秒数は姿勢が落ち着くのを待つ
 
 
 class CalibrationError(RuntimeError):
     pass
+
+
+class FaceLost(CalibrationError):
+    pass
+
+
+def place(spot: tuple[float, float], monitor) -> tuple[float, float]:
+    """モニター内の割合を画面座標にする。"""
+    left, top, right, bottom = monitor
+    return left + spot[0] * (right - left), top + spot[1] * (bottom - top)
+
+
+def points(monitors, primary, extra) -> list[tuple[float, float]]:
+    """主モニターには primary、ほかのモニターには extra の点を置く。"""
+    return [place(spot, m) for i, m in enumerate(monitors) for spot in (extra if i else primary)]
 
 
 def clean(gazes: list) -> list:
@@ -46,11 +65,16 @@ def advice(gaze) -> str:
 
 
 class Screen:
-    def __init__(self, size: tuple[int, int]):
-        self.size = size
+    """全モニターを覆う窓。座標は画面座標で受け取る。"""
+
+    def __init__(self, monitors):
+        self.monitors = monitors
+        left, top, right, bottom = bounds(monitors)
+        self.origin = left, top
         self.root = tk.Tk()
         self.root.overrideredirect(True)
-        self.root.geometry(f"{size[0]}x{size[1]}+0+0")
+        self.root.maxsize(right - left, bottom - top)  # 既定の上限は主モニターの大きさ程度
+        self.root.geometry(f"{right - left}x{bottom - top}+{left}+{top}")
         self.root.attributes("-topmost", True)
         self.canvas = tk.Canvas(self.root, bg="#101418", highlightthickness=0, cursor="none")
         self.canvas.pack(fill="both", expand=True)
@@ -65,53 +89,80 @@ class Screen:
 
     def text(self, message: str) -> None:
         self.canvas.delete("all")
+        x, y = place((0.5, 0.5), self.monitors[0])
         self.canvas.create_text(
-            self.size[0] // 2, self.size[1] // 2, text=message, fill="#e6edf3",
+            x - self.origin[0], y - self.origin[1], text=message, fill="#e6edf3",
             font=("Yu Gothic UI", 24), justify="center",
         )
 
     def dot(self, x: float, y: float, progress: float) -> None:
         self.canvas.delete("all")
+        x, y = x - self.origin[0], y - self.origin[1]
         radius = 28 - 20 * progress
         self.canvas.create_oval(x - radius, y - radius, x + radius, y + radius, fill="#2f81f7", width=0)
         self.canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill="white", width=0)
 
 
-def _collect(screen: Screen, tracker, spot: tuple[float, float], settle: float | None = None) -> tuple[tuple[float, float], list]:
-    target = spot[0] * screen.size[0], spot[1] * screen.size[1]
-    settle = SETTLE if settle is None else settle
-    shown = time.monotonic()
+    def lost(self, x: float, y: float) -> None:
+        """顔が見えないことを、点の色と文字で知らせる。"""
+        x, y = x - self.origin[0], y - self.origin[1]
+        self.canvas.delete("all")
+        self.canvas.create_oval(x - 28, y - 28, x + 28, y + 28, fill="#f0883e", width=0)
+        # 点は画面の端にもあるので、文字は点のあるモニターの中央に出す
+        for left, top, right, bottom in self.monitors:
+            left, right = left - self.origin[0], right - self.origin[0]
+            top, bottom = top - self.origin[1], bottom - self.origin[1]
+            if left <= x < right and top <= y < bottom:
+                self.canvas.create_text(
+                    (left + right) / 2, top + (bottom - top) * 0.3, fill="#f0883e", justify="center",
+                    text="カメラから顔が見えません。\n点の方を向いたまま、青に戻るところまで顔を少し戻してください。",
+                    font=("Yu Gothic UI", 24),
+                )
+
+
+def _collect(screen: Screen, tracker, target: tuple[float, float], settle: float) -> list:
+    """target(画面座標)に点を出し、見ている間の特徴量を返す。"""
+    shown = seen = time.monotonic()  # seen は最後に顔が見えた時刻
+    ready = shown + settle
     first, gazes = None, []
     while True:
         now = time.monotonic()
-        screen.dot(*target, 0.0 if first is None else min((now - first) / CAPTURE, 1.0))
+        if now - seen > LOST:
+            screen.lost(*target)
+        else:
+            screen.dot(*target, 0.0 if first is None else min((now - first) / CAPTURE, 1.0))
         screen.refresh()
         gaze = tracker.read()
         now = time.monotonic()
-        if now - shown >= settle and gaze is not None:
-            first = first or now
-            gazes.append(gaze)
+        if gaze is not None:
+            if now - seen > LOST:
+                ready = max(ready, now + LOST)
+            seen = now
+            if now >= ready:
+                first = first or now
+                gazes.append(gaze)
         if first is not None and now - first >= CAPTURE and len(gazes) >= MIN_SAMPLES:
             kept = clean(gazes)
             if len(kept) >= MIN_SAMPLES // 2:
-                return target, kept
+                return kept
         if now - shown > TIMEOUT:
-            raise CalibrationError("顔を検出できません。明るさとカメラの向きを確認してください。")
+            raise FaceLost("顔を検出できません。明るさとカメラの向きを確認してください。")
 
 
 def align_offset(tracker, model: GazeModel) -> tuple[float, float]:
     """点を見てもらい、推定位置に足すべきずれ(px)を返す。
 
-    頭モードは中央の 1 点で縦横を直す。視線モードは中央・上・下の 3 点で縦だけ直す。
+    点は主モニターに出す。頭モードは中央の 1 点で縦横を直す。視線モードは中央・上・下の 3 点で縦だけ直す。
     視線モードの横は直さない。中央付近だけ横に大きく外れる癖が出ることがあり、それを全体に足すと
     かえって悪化する(実測で平均誤差 339px → 910px)。
     """
     settle = SETTLE * (HEAD_SETTLE if model.mode == "head" else 1)
-    screen = Screen(model.screen)
+    screen = Screen(model.monitors)
     gaps = []
     try:
         for spot in ALIGN[:1] if model.mode == "head" else ALIGN:
-            target, gazes = _collect(screen, tracker, spot, settle)
+            target = place(spot, model.monitors[0])
+            gazes = _collect(screen, tracker, target, settle)
             seen = np.median([model.locate(g.features) for g in gazes], axis=0)
             gaps.append(np.subtract(target, seen))
     finally:
@@ -119,16 +170,16 @@ def align_offset(tracker, model: GazeModel) -> tuple[float, float]:
     x, y = (float(v) for v in np.mean(gaps, axis=0))
     if model.mode == "gaze":
         x = 0.0
-    # 頭モードは座り直しで大きくずれるのが普通なので、広く認める
-    if math.hypot(x, y) > model.screen[1] * (1.5 if model.mode == "head" else 0.4):
+    # 頭モードは座る位置が数 cm 違うだけで画面の高さ以上にずれる。捨てると端に張り付くので、上限を設けない
+    if model.mode == "gaze" and math.hypot(x, y) > model.height * 0.4:
         raise CalibrationError("ずれが大きすぎます。点を見てやり直すか、`gaze-cursor calibrate` で校正し直してください。")
     return x, y
 
 
-def calibrate(tracker, size: tuple[int, int], camera: int, mode: str = "gaze") -> tuple[GazeModel, float]:
+def calibrate(tracker, monitors, camera: int, mode: str = "gaze") -> tuple[GazeModel, float]:
     """モデルと、確認用の点での平均誤差(px)を返す。"""
     settle = SETTLE * (HEAD_SETTLE if mode == "head" else 1)
-    screen = Screen(size)
+    screen = Screen(monitors)
     try:
         while not win.key_down(win.VK_SPACE):
             message = advice(tracker.read())
@@ -140,9 +191,26 @@ def calibrate(tracker, size: tuple[int, int], camera: int, mode: str = "gaze") -
             )
             screen.refresh()
 
-        samples, targets, groups, openness = [], [], [], []
-        for group, spot in enumerate(GRID if mode == "head" else TRAIN):
-            target, gazes = _collect(screen, tracker, spot, settle)
+        samples, targets, groups, openness, train = [], [], [], [], []
+        used = []
+        for i, monitor in enumerate(monitors):
+            spots = EXTRA_TRAIN if i else GRID if mode == "head" else TRAIN
+            found = []
+            for spot in spots:
+                target = place(spot, monitor)
+                try:
+                    found.append((target, _collect(screen, tracker, target, settle)))
+                except FaceLost:
+                    print(f"モニター {i + 1}: 顔が見えない点を飛ばしました({spot[0]:.0%}, {spot[1]:.0%})", flush=True)
+            if len(found) * 2 <= len(spots):
+                if i == 0:
+                    raise CalibrationError("主モニターの点の半分以上で顔が見えません。明るさとカメラの向きを確認してください。")
+                print(f"モニター {i + 1} は、顔が見えた点が少ないので校正に使いません。", flush=True)
+                continue
+            used.append(monitor)
+            train += found
+        monitors = used
+        for group, (target, gazes) in enumerate(train):
             for gaze in gazes:
                 samples.append(gaze.features)
                 targets.append(target)
@@ -151,19 +219,24 @@ def calibrate(tracker, size: tuple[int, int], camera: int, mode: str = "gaze") -
         if mode == "head":
             centers = np.array([
                 np.median(np.array(samples)[np.array(groups) == group], axis=0)
-                for group in range(len(GRID))
+                for group in range(len(train))
             ])
             if np.ptp(centers[:, YAW]) < 0.08 or np.ptp(centers[:, PITCH]) < 0.04:
                 raise CalibrationError("頭の動きが小さすぎます。目だけでなく、顔ごと点に向けてください。")
-            model = GazeModel.fit_head(samples, targets, size, camera)
+            model = GazeModel.fit_head(samples, targets, monitors, camera)
         else:
-            model = GazeModel.fit(samples, targets, groups, openness, size, camera)
+            model = GazeModel.fit(samples, targets, groups, openness, monitors, camera)
 
         errors = []
-        for spot in CHECK:
-            target, gazes = _collect(screen, tracker, spot, settle)
+        for target in points(monitors, CHECK, EXTRA_CHECK):
+            try:
+                gazes = _collect(screen, tracker, target, settle)
+            except FaceLost:
+                continue
             guess = np.median([model.predict(g.features) for g in gazes], axis=0)
             errors.append(math.dist(guess, target))
+        if not errors:
+            raise CalibrationError("確認用の点で顔が見えません。明るさとカメラの向きを確認してください。")
         return model, float(np.mean(errors))
     finally:
         screen.root.destroy()
