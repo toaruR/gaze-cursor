@@ -1,0 +1,105 @@
+import numpy as np
+import pytest
+
+from gaze_cursor.features import Gaze
+from gaze_cursor.runner import run
+
+
+class Model:
+    screen, blink_threshold = (1000, 1000), 0.2
+
+    def predict(self, features):
+        return tuple(features)
+
+
+class Win:
+    def __init__(self):
+        self.pos, self.clicks, self.keys = (500, 500), 0, {}
+
+    def Hotkey(self, letter):
+        class Key:
+            def pressed(_):
+                return self.keys.pop(letter, False)
+        return Key()
+
+    def cursor(self):
+        return self.pos
+
+    def move(self, x, y):
+        self.pos = round(x), round(y)
+
+    def click(self):
+        self.clicks += 1
+
+
+class Tracker:
+    """steps を 1 フレームずつ再生し、終わったら終了キーを押す。"""
+
+    def __init__(self, win, steps):
+        self.win, self.steps, self.now, self.trace = win, iter(steps), 0.0, []
+
+    def read(self):
+        self.trace.append(self.win.pos)
+        self.now += 1 / 30
+        step = next(self.steps, None)
+        if step is None:
+            self.win.keys["Q"] = True
+            return None
+        return step() if callable(step) else step
+
+
+def look(x, y, openness=0.3):
+    return Gaze(np.array([x, y], float), openness)
+
+
+def play(steps, **options):
+    win = Win()
+    steps = steps(win) if callable(steps) else steps
+    tracker = Tracker(win, steps)
+    run(tracker, Model(), win=win, clock=lambda: tracker.now, **options)
+    return win, tracker
+
+
+def test_cursor_reaches_gaze_without_clicking():
+    win, _ = play([look(100, 100)] * 60)
+    assert np.hypot(win.pos[0] - 100, win.pos[1] - 100) <= 12
+    assert win.clicks == 0
+
+
+def test_blink_and_missing_face_do_not_move():
+    win, _ = play([look(100, 100, 0.05)] * 30 + [None] * 30)
+    assert win.pos == (500, 500)
+
+
+def test_dwell_clicks_once():
+    win, _ = play([look(100, 100)] * 90, dwell=1.0)
+    assert win.clicks == 1
+
+
+def test_pause_hotkey_stops_and_resumes():
+    def steps(win):
+        def press():
+            win.keys["G"] = True
+            return look(100, 100)
+        return [press] + [look(100, 100)] * 30 + [press] + [look(100, 100)] * 30
+
+    win, tracker = play(steps)
+    assert tracker.trace[31] == (500, 500)
+    assert win.pos != (500, 500)
+
+
+def test_physical_mouse_wins_for_a_second():
+    def steps(win):
+        def grab():
+            win.pos = (900, 900)
+            return look(100, 100)
+        return [look(100, 100)] * 30 + [grab] + [look(100, 100)] * 60
+
+    win, tracker = play(steps)
+    assert tracker.trace[31 + 25] == (900, 900)
+    assert win.pos[0] < 200
+
+
+@pytest.mark.parametrize("steps", [[], [None]])
+def test_quit_hotkey_ends_loop(steps):
+    play(steps)

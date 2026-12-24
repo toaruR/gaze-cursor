@@ -1,0 +1,36 @@
+import numpy as np
+import pytest
+
+from gaze_cursor import calibrate as cal
+from test_core import fake_gaze
+
+
+class Tracker:
+    """画面に出ている点を見ている人のふりをする。"""
+
+    def __init__(self):
+        self.rng, self.spot = np.random.default_rng(0), (0.5, 0.5)
+
+    def read(self):
+        return fake_gaze(self.spot, self.rng)
+
+
+def test_whole_calibration_on_a_real_window(monkeypatch):
+    tracker, keys = Tracker(), {cal.win.VK_SPACE}
+    monkeypatch.setattr(cal.win, "key_down", lambda key: key in keys)
+    monkeypatch.setattr(cal, "SETTLE", 0.02)
+    monkeypatch.setattr(cal, "CAPTURE", 0.05)
+    dot = cal.Screen.dot
+
+    def spy(self, x, y, progress):
+        tracker.spot = x / self.size[0], y / self.size[1]
+        dot(self, x, y, progress)
+
+    monkeypatch.setattr(cal.Screen, "dot", spy)
+    model, error = cal.calibrate(tracker, (400, 300), 0)
+    assert model.screen == (400, 300) and error < 30
+
+    keys.clear()
+    keys.add(cal.win.VK_ESCAPE)
+    with pytest.raises(cal.CalibrationError):
+        cal.calibrate(tracker, (400, 300), 0)

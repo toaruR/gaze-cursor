@@ -1,0 +1,80 @@
+"""視線特徴量 → 画面座標の回帰モデル。"""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+# 特徴量ごとの標準偏差の下限。校正中ほぼ動かなかった量(頭の位置など)が
+# 極端に拡大され、少し動いただけでカーソルが飛ぶのを防ぐ。
+SCALE_FLOOR = np.array([0.02] * 4 + [0.03] * 2 + [0.08] * 3 + [0.05] * 3)
+ALPHAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
+
+
+def _expand(z: np.ndarray) -> np.ndarray:
+    """線形項に、両目平均の虹彩位置の 2 次項を足す。"""
+    x = (z[:, 0] + z[:, 2]) / 2
+    y = (z[:, 1] + z[:, 3]) / 2
+    return np.column_stack([np.ones(len(z)), z, x * x, y * y, x * y])
+
+
+def _solve(a: np.ndarray, b: np.ndarray, alpha: float) -> np.ndarray:
+    penalty = np.eye(a.shape[1]) * alpha * len(a)
+    penalty[0, 0] = 0  # 切片は縮めない
+    return np.linalg.solve(a.T @ a + penalty, a.T @ b)
+
+
+@dataclass
+class GazeModel:
+    mean: np.ndarray
+    scale: np.ndarray
+    weights: np.ndarray
+    screen: tuple[int, int]
+    camera: int
+    blink_threshold: float
+
+    @classmethod
+    def fit(cls, samples, targets, groups, openness, screen, camera) -> "GazeModel":
+        """groups は校正点の番号。正則化の強さは校正点を 1 つずつ抜いて選ぶ。"""
+        samples = np.asarray(samples, float)
+        size = np.asarray(screen, float)
+        goals = np.asarray(targets, float) / size
+        groups = np.asarray(groups)
+        mean = np.median(samples, axis=0)
+        scale = np.maximum(samples.std(axis=0), SCALE_FLOOR)
+        design = _expand((samples - mean) / scale)
+
+        def error(alpha: float) -> float:
+            total = 0.0
+            for group in np.unique(groups):
+                held = groups == group
+                weights = _solve(design[~held], goals[~held], alpha)
+                miss = (design[held] @ weights - goals[held]) * size
+                total += float(np.linalg.norm(miss, axis=1).mean())
+            return total
+
+        weights = _solve(design, goals, min(ALPHAS, key=error))
+        return cls(mean, scale, weights, tuple(screen), camera, float(np.median(openness)) * 0.55)
+
+    def predict(self, features: np.ndarray) -> tuple[float, float]:
+        z = ((np.asarray(features, float) - self.mean) / self.scale)[None]
+        x, y = (_expand(z) @ self.weights)[0]
+        width, height = self.screen
+        return (
+            float(np.clip(x * width, 0, width - 1)),
+            float(np.clip(y * height, 0, height - 1)),
+        )
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        data = {k: v.tolist() if isinstance(v, np.ndarray) else v for k, v in vars(self).items()}
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+    @classmethod
+    def load(cls, path: Path) -> "GazeModel":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for key in ("mean", "scale", "weights"):
+            data[key] = np.array(data[key], float)
+        data["screen"] = tuple(data["screen"])
+        return cls(**data)

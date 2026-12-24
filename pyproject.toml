@@ -1,0 +1,21 @@
+[project]
+name = "gaze-cursor"
+version = "0.1.0"
+description = "Webカメラの視線推定でマウスカーソルを動かす"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    # 0.10.21 は虹彩モデルを同梱しており、実行時のダウンロードが要らない
+    "mediapipe==0.10.21",
+    "numpy<2",
+]
+
+[project.scripts]
+gaze-cursor = "gaze_cursor.cli:main"
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

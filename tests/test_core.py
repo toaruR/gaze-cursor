@@ -1,0 +1,113 @@
+import math
+
+import numpy as np
+import pytest
+
+from gaze_cursor.calibrate import CHECK, TRAIN, advice, clean
+from gaze_cursor.control import DwellClicker, FixationFilter
+from gaze_cursor.features import NUM_FEATURES, Gaze, extract
+from gaze_cursor.model import GazeModel
+
+SCREEN = (1920, 1080)
+
+
+def face(gaze_x=0.0, gaze_y=0.0, scale=1.0, roll=0.0, shift=(0, 0)):
+    p = np.zeros((478, 3))
+    p[33], p[133], p[362], p[263] = (-50, 0, 0), (-20, 0, 0), (20, 0, 0), (50, 0, 0)
+    p[159], p[145], p[386], p[374] = (-35, -5, 0), (-35, 5, 0), (35, -5, 0), (35, 5, 0)
+    p[10], p[152] = (0, -80, 0), (0, 100, 0)
+    p[468], p[473] = (-35 + gaze_x, gaze_y, 0), (35 + gaze_x, gaze_y, 0)
+    c, s = math.cos(roll), math.sin(roll)
+    p[:, :2] = p[:, :2] @ np.array([[c, s], [-s, c]]) * scale + (320, 240) + np.array(shift)
+    return p
+
+
+def fake_gaze(spot, rng, noise=0.003, head=0.0):
+    x, y = spot[0] - 0.5, spot[1] - 0.5
+    f = np.zeros(NUM_FEATURES)
+    f[0] = f[2] = 0.25 * x + 0.03 * x * x
+    f[1] = f[3] = 0.12 * y
+    f[4] = f[5] = 0.33 - 0.08 * y
+    f[6:] = head
+    return Gaze(f + rng.normal(0, noise, NUM_FEATURES), 0.33)
+
+
+def fitted(rng):
+    rows = [(fake_gaze(s, rng), s, i) for i, s in enumerate(TRAIN) for _ in range(30)]
+    return GazeModel.fit(
+        [g.features for g, _, _ in rows], [(s[0] * 1920, s[1] * 1080) for _, s, _ in rows],
+        [i for _, _, i in rows], [g.openness for g, _, _ in rows], SCREEN, 0,
+    )
+
+
+def test_iris_features_ignore_head_roll_distance_and_position():
+    base = extract(face(3, -2), 640, 480).features
+    moved = extract(face(3, -2, scale=1.4, roll=0.3, shift=(40, 20)), 640, 480).features
+    np.testing.assert_allclose(base[:6], moved[:6], atol=1e-9)
+    assert base[0] == pytest.approx(0.1) and base[1] == pytest.approx(-2 / 30)
+
+
+def test_model_predicts_unseen_points():
+    rng = np.random.default_rng(0)
+    model = fitted(rng)
+    for spot in CHECK:
+        guess = np.median([model.predict(fake_gaze(spot, rng).features) for _ in range(30)], axis=0)
+        assert math.dist(guess, (spot[0] * 1920, spot[1] * 1080)) < 60
+
+
+def test_small_head_move_does_not_throw_the_cursor():
+    rng = np.random.default_rng(1)
+    model = fitted(rng)
+    still = model.predict(fake_gaze((0.5, 0.5), rng, noise=0).features)
+    moved = model.predict(fake_gaze((0.5, 0.5), rng, noise=0, head=0.05).features)
+    assert math.dist(still, moved) < 150
+
+
+def test_prediction_is_clamped_and_profile_round_trips(tmp_path):
+    rng = np.random.default_rng(2)
+    model = fitted(rng)
+    x, y = model.predict(np.full(NUM_FEATURES, 5.0))
+    assert 0 <= x <= 1919 and 0 <= y <= 1079
+    path = tmp_path / "sub" / "p.json"
+    model.save(path)
+    sample = fake_gaze((0.3, 0.7), rng).features
+    assert GazeModel.load(path).predict(sample) == pytest.approx(model.predict(sample))
+
+
+def test_clean_drops_blinks_and_outliers():
+    rng = np.random.default_rng(3)
+    good = [fake_gaze((0.5, 0.5), rng) for _ in range(20)]
+    blink = Gaze(good[0].features, 0.05)
+    glance = fake_gaze((0.0, 0.0), rng)
+    kept = clean([*good, blink, glance])
+    assert not any(g is blink or g is glance for g in kept)
+    assert len(kept) >= 15
+
+
+def test_filter_holds_still_under_heavy_noise_but_follows_jumps():
+    rng = np.random.default_rng(4)
+    f = FixationFilter(jump=240)
+    out = np.array([f(tuple(p)) for p in rng.normal(500, 80, (120, 2))])
+    assert out[30:].std() < 30
+    assert np.linalg.norm(np.diff(out[30:], axis=0), axis=1).max() < 30
+    for p in rng.normal((1500, 500), 80, (8, 2)):  # 約 0.27 秒
+        x, _ = f(tuple(p))
+    assert x > 1350
+
+
+def test_advice_flags_small_and_turned_faces():
+    def gaze(span, yaw):
+        f = np.zeros(NUM_FEATURES)
+        f[11], f[6] = span, yaw
+        return Gaze(f, 0.3)
+
+    assert "近づく" in advice(gaze(0.075, 0)) and "斜め" in advice(gaze(0.2, -0.43))
+    assert "良好" in advice(gaze(0.2, 0.1)) and "見つかりません" in advice(None)
+
+
+def test_dwell_clicks_once_until_gaze_leaves():
+    d = DwellClicker(1.0, 50)
+    fired = [d.update((100 + i % 3, 100), i / 10) for i in range(40)]
+    assert sum(fired) == 1 and fired.index(True) == 10
+    assert not d.update((400, 400), 4.0)
+    assert d.update((400, 400), 5.0)
