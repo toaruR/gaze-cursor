@@ -36,12 +36,13 @@ def parser() -> argparse.ArgumentParser:
         command.add_argument("--mode", choices=list(PROFILES), default="head",
                              help="head: 頭の向き(既定) / gaze: 視線だけ")
         command.add_argument("--primary-only", action="store_true", help="主モニターだけを使う(既定は全モニター)")
-    # 次の 3 つは設定ファイルにもある。指定しなければ設定ファイルの値を使う
+    # 次の 4 つは設定ファイルにもある。指定しなければ設定ファイルの値を使う
     go.add_argument("--marker", action=argparse.BooleanOptionalAction, help="推定位置に青い輪を表示する")
     go.add_argument("--jump", type=_within("jump"), metavar="%",
                     help="カーソルから画面高さの何%%離れたら動かすか(0 で常に追従)")
     go.add_argument("--glide", type=_within("glide"), metavar="秒",
                     help="カーソル移動のアニメーションの長さ(0 で瞬間移動)")
+    go.add_argument("--fps", type=_within("fps"), metavar="回", help="1 秒に何回まで顔の向きを読み取るか")
     go.add_argument("--no-align", action="store_true", help="起動時とホットキーの位置合わせを使わない")
     go.add_argument("--preview", action="store_true", help="カメラ映像を表示する")
     return root
@@ -70,7 +71,7 @@ def _calibrate(args) -> None:
 
     monitors = win.monitors()[:1] if args.primary_only else win.monitors()
     try:
-        with Tracker(args.camera) as tracker:
+        with Tracker(args.camera, shrink=args.mode == "head") as tracker:
             model, error = calibrate(tracker, monitors, args.camera, args.mode)
     except RuntimeError as error:
         if _saved(args.profile):
@@ -117,7 +118,7 @@ def _run(args) -> None:
         model.reach = tuple(monitors[:1])
     elif model.mode == "head":
         model.reach = tuple(monitors)
-    with Tracker(model.camera) as tracker:
+    with Tracker(model.camera, shrink=model.mode == "head") as tracker:
         if not args.no_align:
             print("中央の青い点に顔を向けてください(約 2 秒)。" if model.mode == "head"
                   else "中央・上・下に青い点が出ます。順に見つめてください(約 6 秒)。", flush=True)
@@ -125,7 +126,7 @@ def _run(args) -> None:
         print(f"設定ファイル: {settings.PATH}", flush=True)
         marker = Marker(model.height) if config.marker else None
         try:
-            run(tracker, model, jump=config.jump / 100, glide=config.glide, tick=1 / 120, preview=args.preview,
+            run(tracker, model, jump=config.jump / 100, glide=config.glide, fps=config.fps, tick=1 / 120, preview=args.preview,
                 measure=None if args.no_align else align_offset, marker=marker)
         finally:
             if marker:

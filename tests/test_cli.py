@@ -20,7 +20,7 @@ def started(monkeypatch):
     calls = []
 
     class Tracker:
-        def __init__(self, camera):
+        def __init__(self, camera, shrink):
             calls.append(("camera", camera))
 
         def __enter__(self):

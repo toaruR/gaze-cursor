@@ -6,6 +6,7 @@ from ctypes import wintypes
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.GetAsyncKeyState.restype = ctypes.c_short
 user32.SetProcessDpiAwarenessContext.argtypes = [ctypes.c_void_p]
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, *[ctypes.c_int] * 4, wintypes.UINT]
 user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
 user32.GetAncestor.restype = wintypes.HWND
 user32.GetForegroundWindow.restype = wintypes.HWND
@@ -54,6 +55,11 @@ def foreground() -> int | None:
 def focus(window: int | None) -> None:
     if window:
         user32.SetForegroundWindow(window)
+
+
+def place(window: int, x: int, y: int) -> None:
+    """窓を動かす。大きさ、重なり順、焦点は変えない。"""
+    user32.SetWindowPos(user32.GetAncestor(window, 2), None, x, y, 0, 0, 0x1 | 0x4 | 0x10)
 
 
 def make_click_through(window: int) -> None:

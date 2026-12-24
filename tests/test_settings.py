@@ -17,7 +17,7 @@ def test_values_are_read_and_missing_ones_use_defaults(tmp_path):
 
 
 @pytest.mark.parametrize("text", [
-    "marker = 1", "jump = 101", "jump = true", "glide = -1", "jump = nan", 'glide = "a"', "speed = 1", "jump =",
+    "marker = 1", "jump = 101", "jump = true", "glide = -1", "fps = 0", "jump = nan", 'glide = "a"', "speed = 1", "jump =",
 ])
 def test_mistakes_are_reported_with_the_path(tmp_path, text):
     path = tmp_path / "settings.toml"

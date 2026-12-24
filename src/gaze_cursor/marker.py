@@ -1,5 +1,6 @@
 """推定位置を示す輪。クリックは下の窓へ通し、入力の焦点も奪わない。"""
 
+import math
 import tkinter as tk
 
 from . import win
@@ -11,6 +12,8 @@ ALPHA = 0.75
 class Marker:
     def __init__(self, height: int):
         self._size = max(24, round(height * 0.035))
+        self._still = height * 0.002  # これより小さい揺れでは動かさない
+        self._at = (math.inf, math.inf)
         self._shown = False
         front = win.foreground()
         self._root = tk.Tk()
@@ -32,8 +35,10 @@ class Marker:
         win.focus(front)  # Tk は窓を作るときに焦点を奪うので返す
 
     def show(self, x: float, y: float) -> None:
-        half = self._size / 2
-        self._root.geometry(f"+{round(x - half)}+{round(y - half)}")
+        if math.dist((x, y), self._at) > self._still:  # 窓を動かす処理が、輪の負荷のほとんどを占める
+            self._at = x, y
+            half = self._size / 2
+            win.place(self._root.winfo_id(), round(x - half), round(y - half))  # Tk の geometry より 3 倍ほど軽い
         if not self._shown:
             self._root.attributes("-alpha", ALPHA)
             self._shown = True

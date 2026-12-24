@@ -42,7 +42,10 @@ def direction(points: np.ndarray) -> tuple[float, float]:
 
 
 def extract(points: np.ndarray, width: int, height: int) -> Gaze:
-    """points は (478, 3)。頭の向きに沿った座標系で虹彩の位置を測る。"""
+    """points は (478, 3)。頭の向きに沿った座標系で虹彩の位置を測る。
+
+    虹彩を検出していない (468, 3) なら、虹彩の特徴量は 0 にする。
+    """
     x_axis = _unit(points[263] - points[33])
     down = points[CHIN] - points[FOREHEAD]
     y_axis = _unit(down - np.dot(down, x_axis) * x_axis)
@@ -50,7 +53,8 @@ def extract(points: np.ndarray, width: int, height: int) -> Gaze:
     iris, lids = [], []
     for left, right, center, top, bottom in EYES:
         eye_width = max(float(np.linalg.norm(points[right] - points[left])), 1e-9)
-        offset = points[center] - (points[left] + points[right]) / 2
+        middle = (points[left] + points[right]) / 2
+        offset = (points[center] if center < len(points) else middle) - middle
         # 虹彩の z は当てにならないので画像平面の成分だけ使う
         iris += [
             float(np.dot(offset[:2], x_axis[:2])) / eye_width,

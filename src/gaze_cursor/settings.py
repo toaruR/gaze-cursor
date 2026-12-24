@@ -5,7 +5,7 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 
 PATH = Path.home() / ".gaze-cursor" / "settings.toml"
-LIMITS = {"jump": (0, 100), "glide": (0, 3)}
+LIMITS = {"jump": (0, 100), "glide": (0, 3), "fps": (5, 60)}
 TEMPLATE = """\
 # gaze-cursor の設定。変更したら gaze-cursor run を起動し直してください。
 
@@ -17,6 +17,9 @@ jump = 15
 
 # カーソルが移動するときのアニメーションの長さ(秒、0〜3、0 で瞬間移動)
 glide = 0.35
+
+# 1 秒に何回まで顔の向きを読み取るか(5〜60)。小さくすると CPU の負荷が減り、動きは粗くなる
+fps = 30
 """
 
 
@@ -25,6 +28,7 @@ class Settings:
     marker: bool = True
     jump: float = 15.0
     glide: float = 0.35
+    fps: float = 30.0
 
     def __post_init__(self):
         if not isinstance(self.marker, bool):

@@ -1,6 +1,6 @@
 [project]
 name = "gaze-cursor"
-version = "0.1.1"
+version = "0.1.2"
 description = "離れた場所へのカーソル移動を顔の向きで行い、マウスを動かす量を減らす"
 readme = "README.md"
 license = "MIT"

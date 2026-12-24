@@ -41,8 +41,12 @@ class Tracker:
 
     def __init__(self, win, steps):
         self.win, self.steps, self.now, self.trace = win, iter(steps), 0.0, []
+        self.rates = []
 
-    def read(self):
+    rate = 30
+
+    def read(self, analyze=True):
+        self.rates.append(self.rate)
         self.trace.append(self.win.pos)
         self.now += 1 / 30
         step = next(self.steps, None)
@@ -250,3 +254,20 @@ def test_report_tells_how_far_the_point_went_and_where_the_face_was_lost(capsys)
     out = capsys.readouterr().out
     assert "縦 -300〜500px" in out
     assert "見失う直前の縦位置 -300" in out
+
+
+def test_analysis_slows_down_while_nothing_moves():
+    def steps(win):
+        def pause():
+            win.keys["G"] = True
+            return look(900, 500)
+        return ([look(500, 500)] * 60 + [look(900, 500)] * 5 + [pause] + [look(900, 500)] * 3
+                + [pause] + [look(900, 500)] * 3 + [lambda: None] * 30)
+
+    _, tracker = play(steps, "head")
+    assert tracker.rates[20] == 30 and tracker.rates[59] == 10  # 止まって 1 秒で減らす
+    assert tracker.rates[64] == 30  # 動いたら戻す
+    assert tracker.rates[68] == 10 and tracker.rates[72] == 30  # 一時停止と再開
+    assert tracker.rates[-1] == 5  # 顔が見えない
+    _, tracker = play([look(500, 500)] * 60, "gaze", fps=20)
+    assert set(tracker.rates[2:]) == {20}
