@@ -1,8 +1,10 @@
 [project]
 name = "gaze-cursor"
 version = "0.1.0"
-description = "Webカメラの視線推定でマウスカーソルを動かす"
+description = "離れた場所へのカーソル移動を顔の向きで行い、マウスを動かす量を減らす"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     # 0.10.21 は虹彩モデルを同梱しており、実行時のダウンロードが要らない
