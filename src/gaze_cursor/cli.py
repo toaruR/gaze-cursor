@@ -58,6 +58,12 @@ def _cameras() -> None:
             print(f"{index}: {frame.shape[1]}x{frame.shape[0]}")
 
 
+def _saved(path: Path) -> GazeModel | None:
+    """今の計算に使える校正結果。なければ None。"""
+    model = GazeModel.load(path) if path.exists() else None
+    return None if model is None or model.outdated else model
+
+
 def _calibrate(args) -> None:
     from .calibrate import calibrate
     from .tracker import Tracker
@@ -67,7 +73,7 @@ def _calibrate(args) -> None:
         with Tracker(args.camera) as tracker:
             model, error = calibrate(tracker, monitors, args.camera, args.mode)
     except RuntimeError as error:
-        if args.profile.exists():
+        if _saved(args.profile):
             raise RuntimeError(f"{error}\n校正は保存していません。`run` は前回の校正結果で動きます。") from error
         raise
     model.save(args.profile)
@@ -83,9 +89,17 @@ def _run(args) -> None:
 
     given = {f.name: getattr(args, f.name) for f in fields(settings.Settings)}
     config = replace(settings.load(), **{k: v for k, v in given.items() if v is not None})
-    if not args.profile.exists():
-        raise RuntimeError(f"先に `gaze-cursor calibrate --mode {args.mode}` を実行してください。")
-    model = GazeModel.load(args.profile)
+    model = _saved(args.profile)
+    if model is None:
+        camera = GazeModel.load(args.profile).camera if args.profile.exists() else 0
+        if args.mode == "head" and not args.no_align:
+            print("今の計算方法での校正結果がないので、標準の感度で動かします。"
+                  "動きすぎる、または足りないときは `gaze-cursor calibrate` を実行してください。", flush=True)
+            model = GazeModel.default_head(win.monitors(), camera)
+        else:
+            print("使える校正結果がないので、先に校正します。", flush=True)
+            _calibrate(argparse.Namespace(**vars(args), camera=camera))
+            model = GazeModel.load(args.profile)
     if model.mode != args.mode:
         raise RuntimeError(f"この校正結果は {model.mode} 用です。`--mode {model.mode}` を付けてください。")
     monitors = win.monitors()

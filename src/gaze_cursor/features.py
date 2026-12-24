@@ -1,15 +1,21 @@
 """顔ランドマーク(3D・ピクセル単位)から視線特徴量を作る。"""
 
+import math
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 # (目尻/目頭の左, 右, 虹彩中心, 上まぶた, 下まぶた)。左右は画像上の向き。
 EYES = ((33, 133, 468, 159, 145), (362, 263, 473, 386, 374))
 FOREHEAD, CHIN = 10, 152
-NUM_FEATURES = 12
-YAW, PITCH = 6, 7
-HEAD = [YAW, PITCH, 9, 10]  # 頭の左右・上下の向きと、映像内の位置
+NUM_FEATURES = 14
+GAZE_FEATURES = 12  # 視線モードはここまでを使う
+SPAN, YAW, PITCH = 11, 12, 13
+
+_SHAPE = np.loadtxt(Path(__file__).with_name("face_shape.csv"), delimiter=",", encoding="utf-8")
+SHAPE_IDS = _SHAPE[:, 0].astype(int)
+SHAPE = _SHAPE[:, 1:] - _SHAPE[:, 1:].mean(axis=0)
 
 
 @dataclass(frozen=True)
@@ -20,6 +26,19 @@ class Gaze:
 
 def _unit(v: np.ndarray) -> np.ndarray:
     return v / max(float(np.linalg.norm(v)), 1e-9)
+
+
+def direction(points: np.ndarray) -> tuple[float, float]:
+    """顔の左右・上下の向き(ラジアン、右と下が正)。
+
+    鼻、顎、頬骨、額、輪郭など約 360 点に、一般的な顔の形を回して最もよく重なる角度を求める。
+    額と顎だけで測ると、斜めから写って上を向いたときに 35 度ほどで頭打ちになる。
+    """
+    seen = points[SHAPE_IDS]
+    u, _, vt = np.linalg.svd((seen - seen.mean(axis=0)).T @ SHAPE)
+    turn = u @ np.diag([1.0, 1.0, np.sign(np.linalg.det(u @ vt))]) @ vt
+    x, y, z = -turn[:, 2]  # 顔の正面の向き
+    return math.atan2(x, -z), math.atan2(y, math.hypot(x, z))
 
 
 def extract(points: np.ndarray, width: int, height: int) -> Gaze:
@@ -48,5 +67,6 @@ def extract(points: np.ndarray, width: int, height: int) -> Gaze:
         middle[0] / width - 0.5,
         middle[1] / height - 0.5,
         span / width,  # 画面との距離
+        *direction(points),
     ]
     return Gaze(np.array([*iris, *lids, *head], dtype=float), min(lids))

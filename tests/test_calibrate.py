@@ -19,7 +19,7 @@ class Tracker:
     def read(self):
         gaze = fake_gaze(self.spot, self.rng)
         x, y = self.spot[0] - 0.5, self.spot[1] - 0.5
-        gaze.features[[6, 7, 9, 10]] += np.array([-0.4 * x, 0.2 * y, -0.04 * x, 0.02 * y]) * self.head
+        gaze.features[[12, 13, 9, 10]] += np.array([-0.4 * x, 0.5 * y, -0.04 * x, 0.02 * y]) * self.head
         return gaze
 
 

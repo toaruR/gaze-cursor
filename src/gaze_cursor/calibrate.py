@@ -170,7 +170,7 @@ def align_offset(tracker, model: GazeModel) -> tuple[float, float]:
     x, y = (float(v) for v in np.mean(gaps, axis=0))
     if model.mode == "gaze":
         x = 0.0
-    # 頭モードは座る位置が数 cm 違うだけで画面の高さ以上にずれる。捨てると端に張り付くので、上限を設けない
+    # 頭モードは、捨てると大きくずれたまま端に張り付くので、上限を設けない
     if model.mode == "gaze" and math.hypot(x, y) > model.height * 0.4:
         raise CalibrationError("ずれが大きすぎます。点を見てやり直すか、`gaze-cursor calibrate` で校正し直してください。")
     return x, y
@@ -224,6 +224,10 @@ def calibrate(tracker, monitors, camera: int, mode: str = "gaze") -> tuple[GazeM
             if np.ptp(centers[:, YAW]) < 0.08 or np.ptp(centers[:, PITCH]) < 0.04:
                 raise CalibrationError("頭の動きが小さすぎます。目だけでなく、顔ごと点に向けてください。")
             model = GazeModel.fit_head(samples, targets, monitors, camera)
+            standard = GazeModel.default_head(monitors, camera).gains
+            for name, used, usual in zip(("横", "縦"), model.gains, standard):
+                if np.isclose(used, usual):
+                    print(f"{name}の動きを安定して読めなかったので、{name}は標準の感度を使います。", flush=True)
         else:
             model = GazeModel.fit(samples, targets, groups, openness, monitors, camera)
 
