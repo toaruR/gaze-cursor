@@ -11,11 +11,17 @@ class Tracker:
     def __init__(self):
         self.rng, self.spot = np.random.default_rng(0), (0.5, 0.5)
 
+    head = 0.0
+
     def read(self):
-        return fake_gaze(self.spot, self.rng)
+        gaze = fake_gaze(self.spot, self.rng)
+        x, y = self.spot[0] - 0.5, self.spot[1] - 0.5
+        gaze.features[[6, 7, 9, 10]] += np.array([-0.4 * x, 0.2 * y, -0.04 * x, 0.02 * y]) * self.head
+        return gaze
 
 
-def test_whole_calibration_on_a_real_window(monkeypatch):
+@pytest.fixture
+def quick(monkeypatch):
     tracker, keys = Tracker(), {cal.win.VK_SPACE}
     monkeypatch.setattr(cal.win, "key_down", lambda key: key in keys)
     monkeypatch.setattr(cal, "SETTLE", 0.02)
@@ -27,6 +33,22 @@ def test_whole_calibration_on_a_real_window(monkeypatch):
         dot(self, x, y, progress)
 
     monkeypatch.setattr(cal.Screen, "dot", spy)
+    return tracker, keys
+
+
+def test_head_calibration_and_alignment(quick):
+    tracker, keys = quick
+    with pytest.raises(cal.CalibrationError, match="顔ごと"):
+        cal.calibrate(tracker, (400, 300), 0, "head")
+    tracker.head = 1.0
+    model, error = cal.calibrate(tracker, (400, 300), 0, "head")
+    assert model.mode == "head" and error < 40
+    model.weights[0] += (0.2, -0.3)
+    assert cal.align_offset(tracker, model) == pytest.approx((-80, 90), abs=25)
+
+
+def test_whole_calibration_on_a_real_window(quick):
+    tracker, keys = quick
     model, error = cal.calibrate(tracker, (400, 300), 0)
     assert model.screen == (400, 300) and error < 30
 

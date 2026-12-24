@@ -8,6 +8,8 @@ import numpy as np
 EYES = ((33, 133, 468, 159, 145), (362, 263, 473, 386, 374))
 FOREHEAD, CHIN = 10, 152
 NUM_FEATURES = 12
+YAW, PITCH = 6, 7
+HEAD = [YAW, PITCH, 9, 10]  # 頭の左右・上下の向きと、映像内の位置
 
 
 @dataclass(frozen=True)

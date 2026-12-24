@@ -1,4 +1,4 @@
-"""視線特徴量 → 画面座標の回帰モデル。"""
+"""視線または頭の特徴量 → 画面座標の回帰モデル。"""
 
 import json
 from dataclasses import dataclass
@@ -6,9 +6,13 @@ from pathlib import Path
 
 import numpy as np
 
+from .features import HEAD
+
 # 特徴量ごとの標準偏差の下限。校正中ほぼ動かなかった量(頭の位置など)が
 # 極端に拡大され、少し動いただけでカーソルが飛ぶのを防ぐ。
 SCALE_FLOOR = np.array([0.02] * 4 + [0.03] * 2 + [0.08] * 3 + [0.05] * 3)
+HEAD_FLOOR = 0.005
+HEAD_ALPHA = 0.05  # 実測した頭の動きで選んだ値
 ALPHAS = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0)
 
 
@@ -33,6 +37,7 @@ class GazeModel:
     screen: tuple[int, int]
     camera: int
     blink_threshold: float
+    mode: str = "gaze"
 
     @classmethod
     def fit(cls, samples, targets, groups, openness, screen, camera) -> "GazeModel":
@@ -57,10 +62,26 @@ class GazeModel:
         weights = _solve(design, goals, min(ALPHAS, key=error))
         return cls(mean, scale, weights, tuple(screen), camera, float(np.median(openness)) * 0.55)
 
+    @classmethod
+    def fit_head(cls, samples, targets, screen, camera) -> "GazeModel":
+        """頭の向きと位置だけの 1 次式。目は揺れが大きく、足すと悪化したので使わない。"""
+        samples = np.asarray(samples, float)[:, HEAD]
+        goals = np.asarray(targets, float) / np.asarray(screen, float)
+        mean = np.median(samples, axis=0)
+        scale = np.maximum(samples.std(axis=0), HEAD_FLOOR)
+        z = (samples - mean) / scale
+        weights = _solve(np.column_stack([np.ones(len(z)), z]), goals, HEAD_ALPHA)
+        return cls(mean, scale, weights, tuple(screen), camera, 0.0, "head")
+
     def locate(self, features: np.ndarray) -> tuple[float, float]:
         """画面の外も含む推定位置。"""
-        z = ((np.asarray(features, float) - self.mean) / self.scale)[None]
-        x, y = (_expand(z) @ self.weights)[0]
+        features = np.asarray(features, float)
+        if self.mode == "head":
+            z = (features[HEAD] - self.mean) / self.scale
+            x, y = np.array([1.0, *z]) @ self.weights
+        else:
+            z = ((features - self.mean) / self.scale)[None]
+            x, y = (_expand(z) @ self.weights)[0]
         width, height = self.screen
         return float(x * width), float(y * height)
 

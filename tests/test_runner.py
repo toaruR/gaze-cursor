@@ -8,6 +8,9 @@ from gaze_cursor.runner import run
 class Model:
     screen, blink_threshold = (1000, 1000), 0.2
 
+    def __init__(self, mode="gaze"):
+        self.mode = mode
+
     def predict(self, features, offset=(0, 0)):
         return features[0] + offset[0], features[1] + offset[1]
 
@@ -52,11 +55,11 @@ def look(x, y, openness=0.3):
     return Gaze(np.array([x, y], float), openness)
 
 
-def play(steps, **options):
+def play(steps, mode="gaze", **options):
     win = Win()
     steps = steps(win) if callable(steps) else steps
     tracker = Tracker(win, steps)
-    run(tracker, Model(), win=win, clock=lambda: tracker.now, **options)
+    run(tracker, Model(mode), win=win, clock=lambda: tracker.now, **options)
     return win, tracker
 
 
@@ -71,8 +74,9 @@ def test_blink_and_missing_face_do_not_move():
     assert win.pos == (500, 500)
 
 
-def test_dwell_clicks_once():
-    win, _ = play([look(100, 100)] * 90, dwell=1.0)
+@pytest.mark.parametrize("mode", ["gaze", "head"])
+def test_dwell_clicks_once(mode):
+    win, _ = play([look(100, 100)] * 90, mode, dwell=1.0)
     assert win.clicks == 1
 
 

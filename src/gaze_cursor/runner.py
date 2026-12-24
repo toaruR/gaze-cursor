@@ -4,7 +4,7 @@ import math
 import time
 
 from . import win as real_win
-from .control import DwellClicker, FixationFilter
+from .control import DwellClicker, FixationFilter, OneEuroFilter
 
 LOST_RESET = 0.5  # 顔を見失ってからこの秒数で平滑化をやり直す
 
@@ -14,8 +14,12 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False, measure=None,
     """measure は「見た目と推定のずれ」を測る関数。失敗時は RuntimeError を投げる。"""
     toggle, leave, realign = win.Hotkey("G"), win.Hotkey("Q"), win.Hotkey("C")
     height = model.screen[1]
-    smooth = FixationFilter(jump=height * 0.22)
-    clicker = DwellClicker(dwell, radius=height * 0.06) if dwell else None
+    if model.mode == "head":
+        smooth, dead_zone, radius = OneEuroFilter(height), height * 0.001, height * 0.03
+    else:
+        smooth = FixationFilter(jump=height * 0.22)
+        dead_zone, radius = height * 0.01, height * 0.06
+    clicker = DwellClicker(dwell, radius=radius) if dwell else None
     active = True
     offset = (0.0, 0.0)
     placed = win.cursor()  # 最後に自分が置いた位置。違っていれば手で動かされた
@@ -30,7 +34,7 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False, measure=None,
     def align(offset):
         try:
             offset = measure(tracker, model)
-            print(f"位置合わせ完了(縦の補正 {offset[1]:+.0f}px)", flush=True)
+            print(f"位置合わせ完了(補正 {offset[0]:+.0f}, {offset[1]:+.0f}px)", flush=True)
         except RuntimeError as error:
             print(f"位置合わせは反映していません: {error}", flush=True)
         restart()
@@ -72,8 +76,8 @@ def run(tracker, model, *, dwell=None, hold=1.0, preview=False, measure=None,
             last_seen = now
             blinking = gaze.openness < model.blink_threshold
             if active and at and now >= manual_until and not blinking:
-                x, y = smooth(model.predict(gaze.features, offset))
-                if math.dist((x, y), at) > height * 0.01:
+                x, y = smooth(model.predict(gaze.features, offset), now)
+                if math.dist((x, y), at) > dead_zone:
                     win.move(x, y)
                     placed = win.cursor() or placed
                 if clicker and clicker.update((x, y), now):

@@ -22,7 +22,7 @@ class FixationFilter:
         self._value = None
         self._count = 0
 
-    def __call__(self, point: tuple[float, float]) -> tuple[float, float]:
+    def __call__(self, point: tuple[float, float], now: float) -> tuple[float, float]:
         self._recent.append(point)
         center = tuple(median(axis) for axis in zip(*self._recent))
         if self._value is None or math.dist(center, self._value) > self.jump:
@@ -30,6 +30,38 @@ class FixationFilter:
         else:
             self._count = min(self._count + 1, self.memory)
             self._value = tuple(v + (c - v) / self._count for v, c in zip(self._value, center))
+        return self._value
+
+
+class OneEuroFilter:
+    """止めている間は強く、速く動かすほど弱く平滑化する。揺れの小さい頭の動き向け。"""
+
+    def __init__(self, height: float, min_cutoff: float = 0.4, beta: float = 0.5):
+        self.height, self.min_cutoff, self.beta = height, min_cutoff, beta
+        self.reset()
+
+    def reset(self) -> None:
+        self._time = None
+        self._value = (0.0, 0.0)
+        self._speed = (0.0, 0.0)  # 画面高さ / 秒
+
+    @staticmethod
+    def _alpha(cutoff: float, dt: float) -> float:
+        return 1.0 / (1.0 + 1.0 / (2 * math.pi * cutoff * dt))
+
+    def __call__(self, point: tuple[float, float], now: float) -> tuple[float, float]:
+        if self._time is None:
+            self._time, self._value = now, point
+            return point
+        dt = max(now - self._time, 1e-3)
+        a = self._alpha(1.0, dt)
+        self._speed = tuple(
+            s + a * ((p - v) / dt / self.height - s)
+            for s, p, v in zip(self._speed, point, self._value)
+        )
+        a = self._alpha(self.min_cutoff + self.beta * math.hypot(*self._speed), dt)
+        self._value = tuple(v + a * (p - v) for v, p in zip(self._value, point))
+        self._time = now
         return self._value
 
 

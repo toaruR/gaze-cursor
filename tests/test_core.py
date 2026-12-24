@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from gaze_cursor.calibrate import CHECK, TRAIN, advice, clean
-from gaze_cursor.control import DwellClicker, FixationFilter
+from gaze_cursor.control import DwellClicker, FixationFilter, OneEuroFilter
 from gaze_cursor.features import NUM_FEATURES, Gaze, extract
 from gaze_cursor.model import GazeModel
 
@@ -87,12 +87,40 @@ def test_clean_drops_blinks_and_outliers():
 def test_filter_holds_still_under_heavy_noise_but_follows_jumps():
     rng = np.random.default_rng(4)
     f = FixationFilter(jump=240)
-    out = np.array([f(tuple(p)) for p in rng.normal(500, 80, (120, 2))])
+    out = np.array([f(tuple(p), 0) for p in rng.normal(500, 80, (120, 2))])
     assert out[30:].std() < 30
     assert np.linalg.norm(np.diff(out[30:], axis=0), axis=1).max() < 30
     for p in rng.normal((1500, 500), 80, (8, 2)):  # 約 0.27 秒
-        x, _ = f(tuple(p))
+        x, _ = f(tuple(p), 0)
     assert x > 1350
+
+
+def test_head_filter_is_steady_when_still_and_quick_when_moving():
+    rng = np.random.default_rng(5)
+    f = OneEuroFilter(2160)
+    out = np.array([f(tuple(p), i / 30) for i, p in enumerate(rng.normal(1000, 50, (120, 2)))])
+    assert np.linalg.norm(np.diff(out[30:], axis=0), axis=1).mean() < 10
+    for i in range(120, 150):  # 0.5 秒で 1400px 動かし、0.5 秒止める
+        x, _ = f((1000 + 1400 * min((i - 119) / 15, 1), 1000), i / 30)
+    assert x > 2250
+
+
+def test_head_model_ignores_the_eyes(tmp_path):
+    rng = np.random.default_rng(6)
+
+    def sample(x, y):
+        f = rng.normal(0, 0.05, NUM_FEATURES)
+        f[[6, 7, 9, 10]] = -0.4 * x, 0.2 * y, -0.04 * x, 0.02 * y
+        return f + 0
+
+    rows = [(sample(*s), (s[0] * 1920, s[1] * 1080)) for s in TRAIN for _ in range(20)]
+    model = GazeModel.fit_head([r[0] for r in rows], [r[1] for r in rows], SCREEN, 0)
+    path = tmp_path / "head.json"
+    model.save(path)
+    loaded = GazeModel.load(path)
+    assert loaded.mode == "head"
+    for x, y in CHECK:
+        assert math.dist(loaded.predict(sample(x, y)), (x * 1920, y * 1080)) < 60
 
 
 def test_advice_flags_small_and_turned_faces():

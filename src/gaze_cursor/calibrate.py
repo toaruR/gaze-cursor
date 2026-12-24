@@ -7,6 +7,7 @@ import tkinter as tk
 import numpy as np
 
 from . import win
+from .features import PITCH, YAW
 from .model import GazeModel
 
 GRID = [(x, y) for y in (0.05, 0.5, 0.95) for x in (0.05, 0.5, 0.95)]
@@ -15,6 +16,7 @@ TRAIN = GRID + INNER
 CHECK = [(0.4, 0.2), (0.8, 0.45), (0.2, 0.6), (0.6, 0.8)]  # 学習に使わず誤差だけ測る
 ALIGN = [(0.5, 0.5), (0.5, 0.12), (0.5, 0.88)]
 SETTLE, CAPTURE, TIMEOUT = 0.9, 1.1, 8.0
+HEAD_SETTLE = 1.4  # 頭は目より動くのが遅いので、その分長く待つ倍率
 MIN_SAMPLES = 8
 
 
@@ -75,8 +77,9 @@ class Screen:
         self.canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill="white", width=0)
 
 
-def _collect(screen: Screen, tracker, spot: tuple[float, float]) -> tuple[tuple[float, float], list]:
+def _collect(screen: Screen, tracker, spot: tuple[float, float], settle: float | None = None) -> tuple[tuple[float, float], list]:
     target = spot[0] * screen.size[0], spot[1] * screen.size[1]
+    settle = SETTLE if settle is None else settle
     shown = time.monotonic()
     first, gazes = None, []
     while True:
@@ -85,7 +88,7 @@ def _collect(screen: Screen, tracker, spot: tuple[float, float]) -> tuple[tuple[
         screen.refresh()
         gaze = tracker.read()
         now = time.monotonic()
-        if now - shown >= SETTLE and gaze is not None:
+        if now - shown >= settle and gaze is not None:
             first = first or now
             gazes.append(gaze)
         if first is not None and now - first >= CAPTURE and len(gazes) >= MIN_SAMPLES:
@@ -97,51 +100,68 @@ def _collect(screen: Screen, tracker, spot: tuple[float, float]) -> tuple[tuple[
 
 
 def align_offset(tracker, model: GazeModel) -> tuple[float, float]:
-    """中央・上・下の点を見てもらい、推定位置に足すべき縦のずれ(px)を返す。
+    """点を見てもらい、推定位置に足すべきずれ(px)を返す。
 
-    横は直さない。中央付近だけ横に大きく外れる癖が出ることがあり、それを全体に足すと
+    頭モードは中央の 1 点で縦横を直す。視線モードは中央・上・下の 3 点で縦だけ直す。
+    視線モードの横は直さない。中央付近だけ横に大きく外れる癖が出ることがあり、それを全体に足すと
     かえって悪化する(実測で平均誤差 339px → 910px)。
     """
+    settle = SETTLE * (HEAD_SETTLE if model.mode == "head" else 1)
     screen = Screen(model.screen)
     gaps = []
     try:
-        for spot in ALIGN:
-            target, gazes = _collect(screen, tracker, spot)
-            gaps.append(target[1] - np.median([model.locate(g.features)[1] for g in gazes]))
+        for spot in ALIGN[:1] if model.mode == "head" else ALIGN:
+            target, gazes = _collect(screen, tracker, spot, settle)
+            seen = np.median([model.locate(g.features) for g in gazes], axis=0)
+            gaps.append(np.subtract(target, seen))
     finally:
         screen.root.destroy()
-    shift = float(np.mean(gaps))
-    if abs(shift) > model.screen[1] * 0.4:
+    x, y = (float(v) for v in np.mean(gaps, axis=0))
+    if model.mode == "gaze":
+        x = 0.0
+    # 頭モードは座り直しで大きくずれるのが普通なので、広く認める
+    if math.hypot(x, y) > model.screen[1] * (1.5 if model.mode == "head" else 0.4):
         raise CalibrationError("ずれが大きすぎます。点を見てやり直すか、`gaze-cursor calibrate` で校正し直してください。")
-    return 0.0, shift
+    return x, y
 
 
-def calibrate(tracker, size: tuple[int, int], camera: int) -> tuple[GazeModel, float]:
+def calibrate(tracker, size: tuple[int, int], camera: int, mode: str = "gaze") -> tuple[GazeModel, float]:
     """モデルと、確認用の点での平均誤差(px)を返す。"""
+    settle = SETTLE * (HEAD_SETTLE if mode == "head" else 1)
     screen = Screen(size)
     try:
         while not win.key_down(win.VK_SPACE):
             message = advice(tracker.read())
             screen.text(
-                "青い点の中心を目で追ってください。頭は楽な位置のままで構いません。\n\n"
+                ("青い点に鼻先を向けるように、顔ごと動かして追ってください。\n\n" if mode == "head"
+                 else "青い点の中心を目で追ってください。頭は楽な位置のままで構いません。\n\n")
                 + message
                 + "\n\nSpace で開始  /  Esc で中止"
             )
             screen.refresh()
 
         samples, targets, groups, openness = [], [], [], []
-        for group, spot in enumerate(TRAIN):
-            target, gazes = _collect(screen, tracker, spot)
+        for group, spot in enumerate(GRID if mode == "head" else TRAIN):
+            target, gazes = _collect(screen, tracker, spot, settle)
             for gaze in gazes:
                 samples.append(gaze.features)
                 targets.append(target)
                 groups.append(group)
                 openness.append(gaze.openness)
-        model = GazeModel.fit(samples, targets, groups, openness, size, camera)
+        if mode == "head":
+            centers = np.array([
+                np.median(np.array(samples)[np.array(groups) == group], axis=0)
+                for group in range(len(GRID))
+            ])
+            if np.ptp(centers[:, YAW]) < 0.08 or np.ptp(centers[:, PITCH]) < 0.04:
+                raise CalibrationError("頭の動きが小さすぎます。目だけでなく、顔ごと点に向けてください。")
+            model = GazeModel.fit_head(samples, targets, size, camera)
+        else:
+            model = GazeModel.fit(samples, targets, groups, openness, size, camera)
 
         errors = []
         for spot in CHECK:
-            target, gazes = _collect(screen, tracker, spot)
+            target, gazes = _collect(screen, tracker, spot, settle)
             guess = np.median([model.predict(g.features) for g in gazes], axis=0)
             errors.append(math.dist(guess, target))
         return model, float(np.mean(errors))
