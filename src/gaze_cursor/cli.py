@@ -133,7 +133,7 @@ def _run(args) -> None:
 
 
 def main() -> int:
-    args = parser().parse_args()
+    args = parser().parse_args(sys.argv[1:] or ["run"])  # exe のダブルクリックでも動くよう、省略時は run
     if args.command != "cameras":
         args.profile = args.profile or PROFILES[args.mode]
     win.enable_dpi_awareness()

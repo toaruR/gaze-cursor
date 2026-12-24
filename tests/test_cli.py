@@ -77,3 +77,9 @@ def test_failed_calibration_keeps_the_old_file_and_does_not_run(started, monkeyp
     assert start(monkeypatch, path, "--no-align") == 1
     assert json.loads(path.read_text()) == OLD and "run" not in started
     assert "前回の校正結果で動きます" not in capsys.readouterr().err
+
+
+def test_run_is_the_default_command(started, monkeypatch, tmp_path):
+    monkeypatch.setitem(cli.PROFILES, "head", tmp_path / "head.json")
+    monkeypatch.setattr(sys, "argv", ["gaze-cursor"])
+    assert cli.main() == 0 and started[-1] == "run"

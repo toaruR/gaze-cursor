@@ -20,9 +20,20 @@
 
 - Windows(動作確認は Windows 11)
 - Webカメラ
-- [uv](https://docs.astral.sh/uv/)(Python 3.12 は uv が用意します)
 
-## 使い方
+## 入手と起動
+
+### exe で使う
+
+[Releases](https://github.com/toaruR/gaze-cursor/releases) から `gaze-cursor.exe` をダウンロードして、ダブルクリックします。Python などの準備は要りません。
+
+- 起動するたびに中身を展開するので、始まるまで 5 秒以上かかります。
+- 署名のない exe なので、初回に「Windows によって PC が保護されました」と出ることがあります。
+- 校正などは、exe を置いたフォルダーのターミナルで `.\gaze-cursor.exe calibrate` のように実行します。以下の説明の `uv run gaze-cursor` を `.\gaze-cursor.exe` に読み替えてください。
+
+### ソースから使う
+
+[uv](https://docs.astral.sh/uv/) が必要です。Python 3.12 は uv が用意します。
 
 ```powershell
 git clone https://github.com/toaruR/gaze-cursor.git
@@ -30,6 +41,8 @@ cd gaze-cursor
 uv sync
 uv run gaze-cursor run
 ```
+
+## 使い方
 
 1. 主モニターの中央に青い点が出たら、普段の姿勢で約 2 秒、顔を向けます。ここが基準になります。
 2. 青い輪が顔の向きについて動きます。輪がカーソルから離れると、カーソルが輪の位置へ移動します。
@@ -140,8 +153,14 @@ uv run pytest
 
 校正のテストは、画面に小さな窓を一時的に表示します。
 
+exe は次のコマンドで `dist` フォルダーに作ります(1〜2 分)。配布するときは、一緒にできる `THIRD_PARTY_LICENSES.txt` も付けてください。
+
+```powershell
+uv run --group build python packaging/build.py
+```
+
 ## ライセンス
 
 [MIT License](LICENSE)
 
-依存ライブラリには、それぞれのライセンスが適用されます(MediaPipe は Apache License 2.0)。
+依存ライブラリには、それぞれのライセンスが適用されます(MediaPipe は Apache License 2.0)。exe に同梱したライブラリのライセンスは、リリースの `THIRD_PARTY_LICENSES.txt` にまとめています。

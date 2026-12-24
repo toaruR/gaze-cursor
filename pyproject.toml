@@ -1,6 +1,6 @@
 [project]
 name = "gaze-cursor"
-version = "0.1.0"
+version = "0.1.1"
 description = "離れた場所へのカーソル移動を顔の向きで行い、マウスを動かす量を減らす"
 readme = "README.md"
 license = "MIT"
@@ -16,6 +16,9 @@ dependencies = [
 gaze-cursor = "gaze_cursor.cli:main"
 
 [dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
 dev = ["pytest"]
 
 [build-system]
